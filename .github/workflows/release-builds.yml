@@ -1,0 +1,74 @@
+name: AVIATOR Multi-Platform Desktop & Web Release Builds
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  backend-pytest-verification:
+    name: Verify 4D GIS Filtering Engine (Pytest TDD Suite)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install fastapi uvicorn pydantic pymupdf pdfplumber shapely pyproj pytest httpx python-multipart
+
+      - name: Run 4D Spatial-Temporal Filtering Test Suite (45 Golden Cases + 467 NOTAMs)
+        run: |
+          pytest backend/tests/test_4d_filtering.py -v
+
+  build-cross-platform-desktop:
+    name: Build Desktop EFB (${{ matrix.os }})
+    needs: backend-pytest-verification
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            cmd: npm run dist:win
+            artifact_glob: 'frontend/release/*.exe'
+          - os: macos-latest
+            cmd: npm run dist:mac
+            artifact_glob: 'frontend/release/*.dmg'
+          - os: ubuntu-latest
+            cmd: npm run dist:linux
+            artifact_glob: 'frontend/release/*.deb'
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Frontend & Electron Dependencies
+        working-directory: frontend
+        run: npm install
+
+      - name: Build Production Web Bundle & Native Package
+        working-directory: frontend
+        run: ${{ matrix.cmd }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Upload Compiled Desktop Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aviator-efb-${{ matrix.os }}
+          path: ${{ matrix.artifact_glob }}

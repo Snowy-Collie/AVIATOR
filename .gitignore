@@ -1,0 +1,28 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Node & Frontend build artifacts / large binaries (>100 MB)
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/release/
+frontend/dist_electron/
+*.exe
+*.dmg
+*.deb
+*.AppImage
+*.asar
+
+# Duplicate PDF copies (keep raw_docs/ or root reference clean)
+raw_docs/
+
+# OS / IDE temporary files
+.DS_Store
+Thumbs.db
+*.log

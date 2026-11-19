@@ -1,0 +1,88 @@
+@import 'maplibre-gl/dist/maplibre-gl.css';
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --ease-apple-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background-color: #09090b;
+  color: #f4f4f5;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Apple Dark Material Surfaces */
+.apple-glass {
+  background: rgba(24, 24, 27, 0.76);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+}
+
+.apple-pill-hud {
+  background: rgba(9, 9, 11, 0.68);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.50);
+}
+
+.apple-press {
+  transition: transform 160ms var(--ease-apple-out), background-color 160ms var(--ease-apple-out), border-color 160ms var(--ease-apple-out), opacity 160ms var(--ease-apple-out), box-shadow 160ms var(--ease-apple-out);
+}
+
+.apple-press:active {
+  transform: scale(0.98);
+}
+
+@keyframes appleSheetEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-apple-sheet {
+  animation: appleSheetEnter 220ms var(--ease-apple-out) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .apple-press,
+  .animate-apple-sheet {
+    transition: opacity 150ms ease !important;
+    animation: none !important;
+    transform: none !important;
+  }
+}
+
+/* Refined Dark Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.26);
+}

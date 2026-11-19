@@ -1,0 +1,28 @@
+# AVIATOR Capstone Project Rules (`.cursorrules`)
+# Role: Lead Aviation GIS & Full-Stack Architect
+# Project: 3D Flight Route & GIS-based Smart NOTAM Filtering and Analysis System
+
+## 1. Core Architectural Constraints
+- **100% Offline / Zero Paid APIs**: Never introduce dependencies on paid aviation APIs (FlightAware, AviationStack, Navigraph paid runtime APIs, etc.). All flight plans, 4D trajectories, weather (METAR/TAF/SIGMET), and NOTAMs MUST be parsed directly from uploaded SimBrief LIDO OFP PDFs (`PyMuPDF` / `pdfplumber`) or raw text inputs.
+- **Knowledge Base Grounding**: Always use `data/knowledge_base/icao_abbreviations.json` (ICAO Doc 8400 + SimBrief domain dictionary) and `data/knowledge_base/notam_classification_rules.json` (ICAO Annex 15 Appendix 6 + classification/regex rules) for decoding, translating, and classifying NOTAMs.
+- **Golden Benchmark Validation**: Any change to the parser or 4D filtering engine MUST be validated against `data/test_fixtures/nh990_kix_hnd_benchmark.json` (Flight `NH 990` / `ANA990` `RJBB` -> `RJTT`, Alternate `RJSN`, `20 SEP 2026`, `A321-200` `N321SB`, 23 waypoints, 467 raw NOTAMs, and 45 curated ground-truth test cases covering Cases A–F).
+
+## 2. 4D Spatial-Temporal Filtering Rules
+- **Temporal Intersection First**:
+  - Parse LIDO NOTAM validity headers (`VALID: DD-MMM-YY HHMM - DD-MMM-YY HHMM`) and LIDO day-range schedules (e.g. `20-21 24 26-28 1400/2330` vs `18 22-23 25 29-30 1500/2130`).
+  - Handle UTC midnight rollover correctly: when `end_hhmm < start_hhmm` (e.g., `2200/1300` or `2330/0730`), the active window spans from day $D$ at `start_hhmm` to day $D+1$ at `end_hhmm`.
+  - Distinguish active closures (`B2478/26` on `RJBB RWY 06L/24R` during `22:50Z` departure) from inactive closures on the planned runway (`B2457/26` on `RJBB RWY 06R/24L` and `J1843/26` on `RJTT RWY 16L/34R`).
+- **3D Geometric Intersection (`Shapely` + `PyProj`)**:
+  - Support all 6 NOTAM spatial geometry types: `POINT`, `CIRCLE`, `POLYGON` (`BOUNDED BY FLW POINTS`), `POLYGON_WITH_ARC` (`MINOR ARC WITH A RADIUS OF`), `LINE_CORRIDOR` (`EITHER SIDE OF A LINE`), and `AIRPORT_FACILITY`.
+  - Apply a $\pm 20\text{ NM}$ en-route lateral buffer, $\pm 10\text{ NM}$ terminal lateral buffer, and $\pm 2,000\text{ ft}$ vertical buffer around the 4D flight profile (`FL` converted to feet AMSL vs `F) ... G) ...` limits).
+  - Every `FilterResult` MUST include an explicit, human-readable `filter_decision_summary` explaining why a NOTAM was kept (`CRITICAL`, `WARNING`, `INFO`) or filtered out (`IRRELEVANT`).
+
+## 3. Code Quality & Cross-Platform Standards
+- **Backend (`backend/`)**: Python 3.11+, FastAPI, Pydantic v2 strict models (`FlightPlan`, `Waypoint3D`, `ParsedNotam`, `Geometry3D`, `FilterResult`), Shapely 2.x, PyProj, PyMuPDF (`pymupdf`).
+- **Frontend (`frontend/`)**: React + TypeScript + TailwindCSS + MapLibre GL / Deck.gl. Responsive design supporting Web, iPadOS (touch-friendly PWA), and desktop packaging (macOS, Windows, Debian/GNOME Linux via Electron/Tauri).
+
+## 4. Apple Design (`apple-design`) & Emil Kowalski Design Engineering Rules
+- **Materials & Concentric Surfaces**: Use layered translucent dark materials (`bg-zinc-900/75 backdrop-blur-2xl`), `1px` specular inner hairlines (`border border-white/[0.08]`), ambient shadows (`shadow-[0_8px_32px_rgba(0,0,0,0.45)]`), and concentric border radii (`R_outer = R_inner + padding`).
+- **Typography & Tabular Numerals**: Use Apple's system font stack (`-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", sans-serif`) and `"SF Mono", ui-monospace` for NOTAM codes. Apply `tabular-nums` (`font-variant-numeric: tabular-nums`) to all coordinates, Flight Levels, distances, percentages, and UTC timestamps.
+- **Restrained Chrome & Semantic Status Colors**: Keep structural chrome neutral (`zinc-950`/`zinc-900`/`white/[0.06]`) and reserve `#FF453A` (Critical), `#FF9F0A` (Warning), `#30D158` (Safe/Active), and `#0A84FF` (System Blue) strictly for aviation semantics. Use tactile iPadOS Segmented Controls instead of loud competing buttons.
+- **Micro-Interactions**: Use `active:scale-[0.98]` pointer-down response and custom `cubic-bezier(0.22, 1, 0.36, 1)` ease-out transitions.

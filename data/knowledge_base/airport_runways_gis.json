@@ -1,0 +1,936 @@
+{
+  "metadata": {
+    "title": "Airport & Runway 2D/3D GIS Lookup Database",
+    "version": "1.0.0",
+    "supported_airports": [
+      "RJBB",
+      "RJTT",
+      "RJSN",
+      "KSFO"
+    ],
+    "description": "Provides exact threshold coordinates, headings, dimensions, and GeoJSON Polygon/LineString geometries for airport-facility NOTAMs (RWY, TWY, ILS) that lack inline coordinates."
+  },
+  "airports": {
+    "RJBB": {
+      "icao": "RJBB",
+      "iata": "KIX",
+      "name": "KANSAI INTL",
+      "city": "Osaka",
+      "country": "Japan",
+      "fir_icao": "RJJJ",
+      "arp": {
+        "lat": 34.434722,
+        "lon": 135.244167,
+        "elevation_ft": 26
+      },
+      "transition_altitude_ft": 14000,
+      "runways": {
+        "06R/24L": {
+          "runway_pair_id": "06R/24L",
+          "length_ft": 11483,
+          "length_m": 3500,
+          "width_m": 60,
+          "surface": "ASPH-CONC",
+          "elevation_ft": 26,
+          "center": {
+            "lat": 34.427361,
+            "lon": 135.244861
+          },
+          "thresholds": {
+            "06R": {
+              "designator": "06R",
+              "lat": 34.415278,
+              "lon": 135.232222,
+              "heading_deg": 58.0,
+              "ils_freq_mhz": "108.10",
+              "elevation_ft": 26
+            },
+            "24L": {
+              "designator": "24L",
+              "lat": 34.439444,
+              "lon": 135.2575,
+              "heading_deg": 238.0,
+              "ils_freq_mhz": "110.70",
+              "elevation_ft": 26
+            }
+          },
+          "geojson_polygon": {
+            "type": "Polygon",
+            "coordinates": [
+              [
+                [
+                  135.231975,
+                  34.415456
+                ],
+                [
+                  135.257253,
+                  34.439622
+                ],
+                [
+                  135.257747,
+                  34.439266
+                ],
+                [
+                  135.232469,
+                  34.4151
+                ],
+                [
+                  135.231975,
+                  34.415456
+                ]
+              ]
+            ],
+            "properties": {
+              "elevation_ft_amsl": 26,
+              "extruded_height_ft_amsl": 41
+            }
+          },
+          "geojson_centerline": {
+            "type": "LineString",
+            "coordinates": [
+              [
+                135.232222,
+                34.415278
+              ],
+              [
+                135.2575,
+                34.439444
+              ]
+            ]
+          }
+        },
+        "06L/24R": {
+          "runway_pair_id": "06L/24R",
+          "length_ft": 13123,
+          "length_m": 4000,
+          "width_m": 60,
+          "surface": "ASPH-CONC",
+          "elevation_ft": 26,
+          "center": {
+            "lat": 34.442083,
+            "lon": 135.227362
+          },
+          "thresholds": {
+            "06L": {
+              "designator": "06L",
+              "lat": 34.428333,
+              "lon": 135.213056,
+              "heading_deg": 58.0,
+              "ils_freq_mhz": "108.70",
+              "elevation_ft": 26
+            },
+            "24R": {
+              "designator": "24R",
+              "lat": 34.455833,
+              "lon": 135.241667,
+              "heading_deg": 238.0,
+              "ils_freq_mhz": "108.50",
+              "elevation_ft": 26
+            }
+          },
+          "geojson_polygon": {
+            "type": "Polygon",
+            "coordinates": [
+              [
+                [
+                  135.212809,
+                  34.42851
+                ],
+                [
+                  135.24142,
+                  34.45601
+                ],
+                [
+                  135.241914,
+                  34.455656
+                ],
+                [
+                  135.213303,
+                  34.428156
+                ],
+                [
+                  135.212809,
+                  34.42851
+                ]
+              ]
+            ],
+            "properties": {
+              "elevation_ft_amsl": 26,
+              "extruded_height_ft_amsl": 41
+            }
+          },
+          "geojson_centerline": {
+            "type": "LineString",
+            "coordinates": [
+              [
+                135.213056,
+                34.428333
+              ],
+              [
+                135.241667,
+                34.455833
+              ]
+            ]
+          }
+        }
+      },
+      "taxiway_zones": {
+        "P": {
+          "name": "Parallel Taxiway P (Adjacent to RWY 06R/24L)",
+          "center": {
+            "lat": 34.4265,
+            "lon": 135.246
+          },
+          "geojson_line": {
+            "type": "LineString",
+            "coordinates": [
+              [
+                135.2335,
+                34.4142
+              ],
+              [
+                135.2588,
+                34.4384
+              ]
+            ]
+          }
+        },
+        "Y": {
+          "name": "Parallel Taxiway Y (Adjacent to RWY 06L/24R)",
+          "center": {
+            "lat": 34.4412,
+            "lon": 135.2282
+          },
+          "geojson_line": {
+            "type": "LineString",
+            "coordinates": [
+              [
+                135.2142,
+                34.4272
+              ],
+              [
+                135.2428,
+                34.4547
+              ]
+            ]
+          }
+        },
+        "J4": {
+          "name": "Cross-Island Taxiway J4",
+          "center": {
+            "lat": 34.4345,
+            "lon": 135.236
+          },
+          "geojson_line": {
+            "type": "LineString",
+            "coordinates": [
+              [
+                135.228,
+                34.44
+              ],
+              [
+                135.244,
+                34.429
+              ]
+            ]
+          }
+        }
+      }
+    },
+    "RJTT": {
+      "icao": "RJTT",
+      "iata": "HND",
+      "name": "TOKYO (HANEDA) INTL",
+      "city": "Tokyo",
+      "country": "Japan",
+      "fir_icao": "RJJJ",
+      "arp": {
+        "lat": 35.553333,
+        "lon": 139.781111,
+        "elevation_ft": 35
+      },
+      "transition_altitude_ft": 14000,
+      "runways": {
+        "16L/34R": {
+          "runway_pair_id": "16L/34R",
+          "length_ft": 9843,
+          "length_m": 3000,
+          "width_m": 60,
+          "surface": "ASPH-CONC",
+          "elevation_ft": 35,
+          "center": {
+            "lat": 35.562777,
+            "lon": 139.79375
+          },
+          "thresholds": {
+            "16L": {
+              "designator": "16L",
+              "lat": 35.576111,
+              "lon": 139.784444,
+              "heading_deg": 157.0,
+              "ils_freq_mhz": "111.95",
+              "elevation_ft": 35
+            },
+            "34R": {
+              "designator": "34R",
+              "lat": 35.549444,
+              "lon": 139.803056,
+              "heading_deg": 337.0,
+              "ils_freq_mhz": "108.90",
+              "elevation_ft": 35
+            }
+          },
+          "geojson_polygon": {
+            "type": "Polygon",
+            "coordinates": [
+              [
+                [
+                  139.784732,
+                  35.576246
+                ],
+                [
+                  139.803344,
+                  35.549579
+                ],
+                [
+                  139.802768,
+                  35.549309
+                ],
+                [
+                  139.784156,
+                  35.575976
+                ],
+                [
+                  139.784732,
+                  35.576246
+                ]
+              ]
+            ],
+            "properties": {
+              "elevation_ft_amsl": 35,
+              "extruded_height_ft_amsl": 50
+            }
+          },
+          "geojson_centerline": {
+            "type": "LineString",
+            "coordinates": [
+              [
+                139.784444,
+                35.576111
+              ],
+              [
+                139.803056,
+                35.549444
+              ]
+            ]
+          }
+        },
+        "16R/34L": {
+          "runway_pair_id": "16R/34L",
+          "length_ft": 9843,
+          "length_m": 3000,
+          "width_m": 60,
+          "surface": "ASPH-CONC",
+          "elevation_ft": 35,
+          "center": {
+            "lat": 35.552222,
+            "lon": 139.770417
+          },
+          "thresholds": {
+            "16R": {
+              "designator": "16R",
+              "lat": 35.565556,
+              "lon": 139.761111,
+              "heading_deg": 157.0,
+              "ils_freq_mhz": "111.55",
+              "elevation_ft": 35
+            },
+            "34L": {
+              "designator": "34L",
+              "lat": 35.538889,
+              "lon": 139.779722,
+              "heading_deg": 337.0,
+              "ils_freq_mhz": "111.70",
+              "elevation_ft": 35
+            }
+          },
+          "geojson_polygon": {
+            "type": "Polygon",
+            "coordinates": [
+              [
+                [
+                  139.761399,
+                  35.565691
+                ],
+                [
+                  139.78001,
+                  35.539024
+                ],
+                [
+                  139.779434,
+                  35.538754
+                ],
+                [
+                  139.760823,
+                  35.565421
+                ],
+                [
+                  139.761399,
+                  35.565691
+                ]
+              ]
+            ],
+            "properties": {
+              "elevation_ft_amsl": 35,
+              "extruded_height_ft_amsl": 50
+            }
+          },
+          "geojson_centerline": {
+            "type": "LineString",
+            "coordinates": [
+              [
+                139.761111,
+                35.565556
+              ],
+              [
+                139.779722,
+                35.538889
+              ]
+            ]
+          }
+        },
+        "04/22": {
+          "runway_pair_id": "04/22",
+          "length_ft": 8202,
+          "length_m": 2500,
+          "width_m": 60,
+          "surface": "ASPH-CONC",
+          "elevation_ft": 35,
+          "center": {
+            "lat": 35.548889,
+            "lon": 139.773055
+          },
+          "thresholds": {
+            "04": {
+              "designator": "04",
+              "lat": 35.539167,
+              "lon": 139.763611,
+              "heading_deg": 42.0,
+              "ils_freq_mhz": null,
+              "elevation_ft": 35
+            },
+            "22": {
+              "designator": "22",
+              "lat": 35.558611,
+              "lon": 139.7825,
+              "heading_deg": 222.0,
+              "ils_freq_mhz": "108.10",
+              "elevation_ft": 35
+            }
+          },
+          "geojson_polygon": {
+            "type": "Polygon",
+            "coordinates": [
+              [
+                [
+                  139.763352,
+                  35.539336
+                ],
+                [
+                  139.782241,
+                  35.55878
+                ],
+                [
+                  139.782759,
+                  35.558442
+                ],
+                [
+                  139.76387,
+                  35.538998
+                ],
+                [
+                  139.763352,
+                  35.539336
+                ]
+              ]
+            ],
+            "properties": {
+              "elevation_ft_amsl": 35,
+              "extruded_height_ft_amsl": 50
+            }
+          },
+          "geojson_centerline": {
+            "type": "LineString",
+            "coordinates": [
+              [
+                139.763611,
+                35.539167
+              ],
+              [
+                139.7825,
+                35.558611
+              ]
+            ]
+          }
+        },
+        "05/23": {
+          "runway_pair_id": "05/23",
+          "length_ft": 8202,
+          "length_m": 2500,
+          "width_m": 60,
+          "surface": "ASPH-CONC",
+          "elevation_ft": 35,
+          "center": {
+            "lat": 35.532917,
+            "lon": 139.809723
+          },
+          "thresholds": {
+            "05": {
+              "designator": "05",
+              "lat": 35.524167,
+              "lon": 139.798056,
+              "heading_deg": 50.0,
+              "ils_freq_mhz": null,
+              "elevation_ft": 35
+            },
+            "23": {
+              "designator": "23",
+              "lat": 35.541667,
+              "lon": 139.821389,
+              "heading_deg": 230.0,
+              "ils_freq_mhz": "110.50",
+              "elevation_ft": 35
+            }
+          },
+          "geojson_polygon": {
+            "type": "Polygon",
+            "coordinates": [
+              [
+                [
+                  139.797832,
+                  35.524367
+                ],
+                [
+                  139.821165,
+                  35.541867
+                ],
+                [
+                  139.821613,
+                  35.541467
+                ],
+                [
+                  139.79828,
+                  35.523967
+                ],
+                [
+                  139.797832,
+                  35.524367
+                ]
+              ]
+            ],
+            "properties": {
+              "elevation_ft_amsl": 35,
+              "extruded_height_ft_amsl": 50
+            }
+          },
+          "geojson_centerline": {
+            "type": "LineString",
+            "coordinates": [
+              [
+                139.798056,
+                35.524167
+              ],
+              [
+                139.821389,
+                35.541667
+              ]
+            ]
+          }
+        }
+      },
+      "taxiway_zones": {
+        "C": {
+          "name": "Parallel Taxiway C (West of RWY 16L/34R)",
+          "center": {
+            "lat": 35.5625,
+            "lon": 139.792
+          },
+          "geojson_line": {
+            "type": "LineString",
+            "coordinates": [
+              [
+                139.7828,
+                35.5752
+              ],
+              [
+                139.8012,
+                35.5488
+              ]
+            ]
+          }
+        },
+        "G": {
+          "name": "Taxiway G (BTN E AND R)",
+          "center": {
+            "lat": 35.556,
+            "lon": 139.786
+          },
+          "geojson_line": {
+            "type": "LineString",
+            "coordinates": [
+              [
+                139.781,
+                35.555
+              ],
+              [
+                139.791,
+                35.557
+              ]
+            ]
+          }
+        }
+      }
+    },
+    "RJSN": {
+      "icao": "RJSN",
+      "iata": "KIJ",
+      "name": "NIIGATA",
+      "city": "Niigata",
+      "country": "Japan",
+      "fir_icao": "RJJJ",
+      "arp": {
+        "lat": 37.955833,
+        "lon": 139.111667,
+        "elevation_ft": 6
+      },
+      "transition_altitude_ft": 14000,
+      "runways": {
+        "10/28": {
+          "runway_pair_id": "10/28",
+          "length_ft": 8202,
+          "length_m": 2500,
+          "width_m": 45,
+          "surface": "ASPH-CONC",
+          "elevation_ft": 6,
+          "center": {
+            "lat": 37.955417,
+            "lon": 139.111806
+          },
+          "thresholds": {
+            "10": {
+              "designator": "10",
+              "lat": 37.956667,
+              "lon": 139.097778,
+              "heading_deg": 99.0,
+              "ils_freq_mhz": "109.30",
+              "elevation_ft": 6
+            },
+            "28": {
+              "designator": "28",
+              "lat": 37.954167,
+              "lon": 139.125833,
+              "heading_deg": 279.0,
+              "ils_freq_mhz": "109.30",
+              "elevation_ft": 6
+            }
+          },
+          "geojson_polygon": {
+            "type": "Polygon",
+            "coordinates": [
+              [
+                [
+                  139.097807,
+                  37.956869
+                ],
+                [
+                  139.125862,
+                  37.954369
+                ],
+                [
+                  139.125804,
+                  37.953965
+                ],
+                [
+                  139.097749,
+                  37.956465
+                ],
+                [
+                  139.097807,
+                  37.956869
+                ]
+              ]
+            ],
+            "properties": {
+              "elevation_ft_amsl": 6,
+              "extruded_height_ft_amsl": 21
+            }
+          },
+          "geojson_centerline": {
+            "type": "LineString",
+            "coordinates": [
+              [
+                139.097778,
+                37.956667
+              ],
+              [
+                139.125833,
+                37.954167
+              ]
+            ]
+          }
+        }
+      },
+      "taxiway_zones": {
+        "A1": {
+          "name": "Taxiway A1 (Threshold 10 Connector)",
+          "center": {
+            "lat": 37.9555,
+            "lon": 139.0985
+          },
+          "geojson_line": {
+            "type": "LineString",
+            "coordinates": [
+              [
+                139.0978,
+                37.9566
+              ],
+              [
+                139.0992,
+                37.9545
+              ]
+            ]
+          }
+        }
+      }
+    },
+    "KSFO": {
+      "icao": "KSFO",
+      "iata": "SFO",
+      "name": "SAN FRANCISCO INTL",
+      "city": "San Francisco, CA",
+      "country": "United States",
+      "fir_icao": "KZOA",
+      "arp": {
+        "lat": 37.618806,
+        "lon": -122.375417,
+        "elevation_ft": 13
+      },
+      "transition_altitude_ft": 18000,
+      "runways": {
+        "10R/28L": {
+          "runway_pair_id": "10R/28L",
+          "length_ft": 11381,
+          "length_m": 3469,
+          "width_m": 61,
+          "surface": "ASPH-CONC",
+          "elevation_ft": 13,
+          "center": {
+            "lat": 37.61654,
+            "lon": -122.375681
+          },
+          "thresholds": {
+            "10R": {
+              "designator": "10R",
+              "lat": 37.621392,
+              "lon": -122.393031,
+              "heading_deg": 118.0,
+              "ils_freq_mhz": "109.55",
+              "elevation_ft": 13
+            },
+            "28L": {
+              "designator": "28L",
+              "lat": 37.611689,
+              "lon": -122.358331,
+              "heading_deg": 298.0,
+              "ils_freq_mhz": "109.55",
+              "elevation_ft": 13
+            }
+          },
+          "geojson_polygon": {
+            "type": "Polygon",
+            "coordinates": [
+              [
+                [
+                  -122.392917,
+                  37.621652
+                ],
+                [
+                  -122.358217,
+                  37.611949
+                ],
+                [
+                  -122.358445,
+                  37.611429
+                ],
+                [
+                  -122.393145,
+                  37.621132
+                ],
+                [
+                  -122.392917,
+                  37.621652
+                ]
+              ]
+            ],
+            "properties": {
+              "elevation_ft_amsl": 13,
+              "extruded_height_ft_amsl": 28
+            }
+          },
+          "geojson_centerline": {
+            "type": "LineString",
+            "coordinates": [
+              [
+                -122.393031,
+                37.621392
+              ],
+              [
+                -122.358331,
+                37.611689
+              ]
+            ]
+          }
+        },
+        "10L/28R": {
+          "runway_pair_id": "10L/28R",
+          "length_ft": 11870,
+          "length_m": 3618,
+          "width_m": 61,
+          "surface": "ASPH-CONC",
+          "elevation_ft": 13,
+          "center": {
+            "lat": 37.621132,
+            "lon": -122.375262
+          },
+          "thresholds": {
+            "10L": {
+              "designator": "10L",
+              "lat": 37.628739,
+              "lon": -122.393419,
+              "heading_deg": 118.0,
+              "ils_freq_mhz": "111.70",
+              "elevation_ft": 13
+            },
+            "28R": {
+              "designator": "28R",
+              "lat": 37.613525,
+              "lon": -122.357106,
+              "heading_deg": 298.0,
+              "ils_freq_mhz": "111.70",
+              "elevation_ft": 13
+            }
+          },
+          "geojson_polygon": {
+            "type": "Polygon",
+            "coordinates": [
+              [
+                [
+                  -122.393258,
+                  37.628983
+                ],
+                [
+                  -122.356945,
+                  37.613769
+                ],
+                [
+                  -122.357267,
+                  37.613281
+                ],
+                [
+                  -122.39358,
+                  37.628495
+                ],
+                [
+                  -122.393258,
+                  37.628983
+                ]
+              ]
+            ],
+            "properties": {
+              "elevation_ft_amsl": 13,
+              "extruded_height_ft_amsl": 28
+            }
+          },
+          "geojson_centerline": {
+            "type": "LineString",
+            "coordinates": [
+              [
+                -122.393419,
+                37.628739
+              ],
+              [
+                -122.357106,
+                37.613525
+              ]
+            ]
+          }
+        }
+      },
+      "taxiway_zones": {
+        "C": {
+          "name": "Parallel Taxiway C (North of RWY 28R, Overflight Incident Location for AC759)",
+          "center": {
+            "lat": 37.6225,
+            "lon": -122.3735
+          },
+          "geojson_polygon": {
+            "type": "Polygon",
+            "coordinates": [
+              [
+                [
+                  -122.392521,
+                  37.63022
+                ],
+                [
+                  -122.356221,
+                  37.61502
+                ],
+                [
+                  -122.356379,
+                  37.61478
+                ],
+                [
+                  -122.392679,
+                  37.62998
+                ],
+                [
+                  -122.392521,
+                  37.63022
+                ]
+              ]
+            ],
+            "properties": {
+              "elevation_ft_amsl": 13,
+              "extruded_height_ft_amsl": 28
+            }
+          },
+          "geojson_line": {
+            "type": "LineString",
+            "coordinates": [
+              [
+                -122.3926,
+                37.6301
+              ],
+              [
+                -122.3563,
+                37.6149
+              ]
+            ]
+          }
+        }
+      },
+      "historical_case_study": {
+        "incident_id": "SFO_AC759_2017_07_07",
+        "title": "Air Canada Flight 759 (C-FKCK) Near-Collision on Taxiway C during Runway 28L Closure",
+        "date_utc": "2017-07-08T06:56:00Z",
+        "flight_number": "AC 759 / ACA759",
+        "aircraft": "A320-211 (C-FKCK)",
+        "route": "CYYZ (Toronto) -> KSFO (San Francisco)",
+        "cleared_runway": "28R",
+        "closed_runway": "28L",
+        "notam_raw": "!SFO 07/046 SFO RWY 28L CLSD 1707080500-1707081500",
+        "notam_summary": "Runway 28L was closed for night maintenance (05:00Z–15:00Z) with approach & runway lights extinguished except a 20.5-ft wide lighted flashing 'X' closure marker. This NOTAM was buried on page 8 of a 27-page dispatch briefing package. Expecting two lit parallel runways, the crew mistook Runway 28R for 28L and lined up on parallel Taxiway C (where four wide-body aircraft were holding for takeoff), descending to 59 ft AGL before initiating a go-around."
+      }
+    }
+  }
+}

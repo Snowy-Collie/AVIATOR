@@ -1,0 +1,425 @@
+{
+  "metadata": {
+    "title": "Smart NOTAM Classification, Coordinate & Temporal Parsing Rules",
+    "version": "1.0.0",
+    "sources": [
+      "ICAO Annex 15 Appendix 6 (NOTAM Format)",
+      "ICAO Doc 8400 Section 7 (The NOTAM Code)",
+      "SimBrief LIDO OFP Bulletin (NH 990 RJBB-RJTT)"
+    ]
+  },
+  "annex15_notam_format": {
+    "source_document": "ICAO Annex 15 - Aeronautical Information Services (15th Edition, July 2016)",
+    "notam_series_numbering_format": "^([A-Z])(\\d{4})/(\\d{2})$",
+    "types": {
+      "NOTAMN": "NOTAM containing new information",
+      "NOTAMR": "NOTAM replacing a previous NOTAM",
+      "NOTAMC": "NOTAM cancelling a previous NOTAM"
+    },
+    "qualifiers_item_q": {
+      "traffic": {
+        "I": "IFR",
+        "V": "VFR",
+        "IV": "IFR and VFR",
+        "K": "NOTAM is a checklist"
+      },
+      "purpose": {
+        "N": "NOTAM selected for the immediate attention of aircraft operators",
+        "B": "NOTAM selected for PIB entry",
+        "O": "NOTAM concerning flight operations",
+        "M": "Miscellaneous NOTAM; not subject for a briefing, but available on request",
+        "K": "NOTAM is a checklist"
+      },
+      "scope": {
+        "A": "Aerodrome",
+        "E": "En-route",
+        "W": "Nav Warning",
+        "AE": "Aerodrome and En-route",
+        "AW": "Aerodrome and Nav Warning",
+        "K": "NOTAM is a checklist"
+      },
+      "default_lower_limit": "000",
+      "default_upper_limit": "999",
+      "default_fir_radius_nm": "999"
+    },
+    "items_schema": {
+      "Q": "Qualifier line (FIR / NOTAM Code / Traffic / Purpose / Scope / Lower / Upper / Coordinates+Radius)",
+      "A": "Location indicator (ICAO 4-letter code of aerodrome or FIR)",
+      "B": "Start of validity (10-digit UTC YYMMDDhhmm, start of day 0000)",
+      "C": "End of validity (10-digit UTC YYMMDDhhmm, PERM, or YYMMDDhhmm EST; end of day 2359)",
+      "D": "Time schedule (if active in accordance with a specific time and date schedule between B and C)",
+      "E": "Plain-language text using decoded NOTAM Code and ICAO abbreviations",
+      "F": "Lower vertical limit (GND, SFC, FT AMSL, FT AGL, or FL)",
+      "G": "Upper vertical limit (UNL, FT AMSL, FT AGL, M AMSL, or FL)"
+    },
+    "extracted_chapter5_summary_chars": 14457,
+    "extracted_appendix6_summary_chars": 11617
+  },
+  "threat_levels": {
+    "CRITICAL": {
+      "rank": 4,
+      "color_hex": "#EF4444",
+      "description": "Direct operational blocker or high-severity hazard affecting the planned takeoff/landing runway, primary approach minimums (e.g., CAT-2/3 downgrade to CAT-1 or ILS outage on planned runway during IMC/low ceiling), or active prohibited/restricted/firing/military airspace intersecting the 4D flight trajectory corridor during the active flight time window.",
+      "trigger_conditions": [
+        "Planned departure or destination runway is CLSD during estimated ETD/ETA window",
+        "Planned landing runway approach lighting/ILS downgraded (e.g. CAT-2/3 to CAT-1, REDL/RCLL U/S) while active",
+        "Active firing exercise (FRNG EXER), military airspace (MIL ACT / ATC WILL NOT CLEAR), or missile/rocket launch intersecting 3D route buffer and altitude band during flight window",
+        "Active Tropical Cyclone or Volcanic Ash SIGMET intersecting 3D route corridor"
+      ]
+    },
+    "WARNING": {
+      "rank": 3,
+      "color_hex": "#F59E0B",
+      "description": "Moderate operational impact requiring crew awareness: parallel/crosswind runway closure at departure/destination/alternate airport while active, active taxiway closures near planned runway/apron, ATFM flow control (EDCT/CTA delays) affecting departure/arrival FIR, or nearby unmanned aircraft/fireworks/obstacles within airport terminal area during active window.",
+      "trigger_conditions": [
+        "Non-planned runway at departure/destination/alternate airport is CLSD during active window (e.g., RJBB RWY 06L/24R CLSD when 24L is planned)",
+        "Active taxiway (TWY) or apron/spot closure at departure or destination airport",
+        "Active ATFM Flow Control (FLOW CTL / EXP DEP CLR TIME) targeting departure, destination (e.g. TOKYO APCH CTA), or planned airways",
+        "Active obstacle light outage (OBST LGT U/S), fireworks, or drone/UAV within 15 NM of departure/destination airport below transition altitude"
+      ]
+    },
+    "INFO": {
+      "rank": 2,
+      "color_hex": "#3B82F6",
+      "description": "Low-severity contextual information: cosmetic marking erasures (TWY side-stripe, grooving partly erased), minor apron stand signage, AIP supplement administrative text changes, or en-route hazards spatially near the route laterally (<25 NM) but vertically separated by >2000 ft.",
+      "trigger_conditions": [
+        "Runway grooving partly erased or taxiway painting/marking degraded without closure",
+        "Stand/Spot VDGS or identification sign U/S",
+        "AIP Supplement text amendment or general listening watch advisory",
+        "Laterally proximate area/obstacle whose vertical upper limit G) is well below the aircraft's 3D flight profile at closest point of approach"
+      ]
+    },
+    "IRRELEVANT": {
+      "rank": 1,
+      "color_hex": "#6B7280",
+      "description": "Noise to be filtered out (~90% of raw bulletin): NOTAMs that are temporally inactive during the flight/airport operational window, or spatially outside the 3D route corridor buffer (e.g., Hokkaido, Kyushu, Okinawa, or distant Tokyo wards/prefectures not crossed by the flight).",
+      "trigger_conditions": [
+        "Temporal schedule D) or validity window does not overlap the flight's airport/route time window (e.g. scheduled on different days of month or non-overlapping UTC hours)",
+        "Spatial geometry is outside the 2D/3D route buffer (e.g. >25 NM en-route or >10 NM terminal) and not at RJBB, RJTT, or RJSN",
+        "Conditional Route (CDR) or Flow Control applicable only to unused airways or foreign arrival streams (e.g. RKSI->RJAA, ZSPD->RJAA)"
+      ]
+    }
+  },
+  "categories": {
+    "RUNWAY": {
+      "keywords": [
+        "RWY",
+        "GROOVING",
+        "REDL",
+        "RCLL",
+        "RTZL",
+        "RWY-THR-ID-LGT",
+        "LIGHTING SYSTEM CAT"
+      ],
+      "q_code_subjects": [
+        "MR",
+        "MC",
+        "MD",
+        "MH",
+        "MS",
+        "MT",
+        "MU",
+        "MW",
+        "LC",
+        "LE",
+        "LH",
+        "LI",
+        "LK",
+        "LZ"
+      ],
+      "description": "Runway closures, runway lighting downgrades, surface grooving, and threshold facilities."
+    },
+    "TAXIWAY": {
+      "keywords": [
+        "TWY",
+        "TWY-CL-LGT",
+        "TWY CL LGT",
+        "TWY-EDGE-LGT",
+        "TAXIING-GUIDANCE-SIGN",
+        "SPOT",
+        "COMPASS AREA",
+        "APN"
+      ],
+      "q_code_subjects": [
+        "MX",
+        "MY",
+        "MK",
+        "MN",
+        "MO",
+        "MP",
+        "LX",
+        "LY",
+        "MG"
+      ],
+      "description": "Taxiway closures, taxiway centerline/edge lighting, apron spots, and ground movement markings."
+    },
+    "APPROACH_ILS": {
+      "keywords": [
+        "ILS",
+        "ILS-LOC",
+        "GP",
+        "DME",
+        "IM",
+        "APCH-GUIDANCE-LGT",
+        "SEQUENCED-FLG-LGT",
+        "PAPI",
+        "INSTRUMENT APCH PROC"
+      ],
+      "q_code_subjects": [
+        "IC",
+        "ID",
+        "IG",
+        "II",
+        "IL",
+        "IM",
+        "IS",
+        "IT",
+        "IU",
+        "IW",
+        "IX",
+        "IY",
+        "LA",
+        "LF",
+        "LP",
+        "PA",
+        "PI"
+      ],
+      "description": "Instrument landing systems (LOC/GP/DME), approach lighting systems, and instrument approach procedures."
+    },
+    "AIRSPACE_RESTRICTION": {
+      "keywords": [
+        "FRNG",
+        "FRNG EXER",
+        "MIL ACT",
+        "MANEUVERING AREA",
+        "ATC WILL NOT CLEAR",
+        "BALLISTIC MISSILE",
+        "FIREWORKS",
+        "PJE",
+        "R-114",
+        "R116"
+      ],
+      "q_code_subjects": [
+        "RA",
+        "RD",
+        "RM",
+        "RO",
+        "RP",
+        "RR",
+        "RT",
+        "WA",
+        "WM",
+        "WP",
+        "WR",
+        "WT",
+        "WV",
+        "WW",
+        "WZ"
+      ],
+      "description": "Military exercises, live firing areas, restricted/prohibited airspace, fireworks, and missile warnings."
+    },
+    "OBSTACLE": {
+      "keywords": [
+        "OBST",
+        "OBST LGT U/S",
+        "OBST DAY MARKING",
+        "CHIMNEY",
+        "BLDG",
+        "TOWER",
+        "CRANE",
+        "ANTENNA",
+        "POLE",
+        "POWER LINE"
+      ],
+      "q_code_subjects": [
+        "OB",
+        "OL"
+      ],
+      "description": "Cranes, chimneys, buildings, towers, and obstacle lighting/marking outages."
+    },
+    "FLOW_CONTROL": {
+      "keywords": [
+        "FLOW CTL",
+        "EXP DEP CLR TIME",
+        "CDR ARE ESTABLISHED",
+        "FIR BDRY",
+        "SECTOR",
+        "APCH CTA"
+      ],
+      "q_code_subjects": [
+        "FA",
+        "FB",
+        "FC",
+        "FD",
+        "FE",
+        "FF",
+        "FG",
+        "FH",
+        "FI",
+        "FJ",
+        "FL",
+        "FM",
+        "FO",
+        "FP",
+        "FS",
+        "FT",
+        "FU",
+        "FW",
+        "FZ",
+        "AR",
+        "CA",
+        "CB",
+        "CC",
+        "CD",
+        "CE",
+        "CS",
+        "CT"
+      ],
+      "description": "Air Traffic Flow Management (ATFM) restrictions, Expected Departure Clearance Times (EDCT), and Conditional Routes (CDR)."
+    },
+    "DRONE_BALLOON": {
+      "keywords": [
+        "UNMANNED ACFT",
+        "BEYOND VISUAL LINE OF SIGHT",
+        "BVLOS",
+        "BALLOON",
+        "UAV",
+        "UAS",
+        "DRONE"
+      ],
+      "q_code_subjects": [
+        "WU",
+        "WL"
+      ],
+      "description": "Unmanned aircraft (drones), BVLOS corridors/polygons, and unmanned free balloons."
+    }
+  },
+  "regex_patterns": {
+    "notam_id": {
+      "pattern": "^([A-Z]\\d{4}/\\d{2}|[A-Z]{2}\\d{3}/\\d{2})(?:\\s+VALID:\\s*(\\d{2}-[A-Z]{3}-\\d{2}\\s+\\d{4})\\s*-\\s*(\\d{2}-[A-Z]{3}-\\d{2}\\s+\\d{4}))?\\s*$",
+      "description": "Matches LIDO NOTAM ID header line (e.g., 'B2478/26', 'P4688/26 VALID: 21-SEP-26 0000 - 21-SEP-26 0900', or Company NOTAM 'SB007/14')."
+    },
+    "coordinates": {
+      "dms_with_decimals": {
+        "pattern": "(?P<lat_deg>\\d{2})(?P<lat_min>\\d{2})(?P<lat_sec>\\d{2}(?:\\.\\d+)?)(?P<lat_hem>[NS])\\s*(?P<lon_deg>\\d{3})(?P<lon_min>\\d{2})(?P<lon_sec>\\d{2}(?:\\.\\d+)?)(?P<lon_hem>[EW])",
+        "examples": [
+          "343243.0N1352552.0E",
+          "352247.14N1394006.12E",
+          "353751N1395305E",
+          "255335N1283000E"
+        ],
+        "description": "Standard ICAO/LIDO NOTAM coordinate format DDMMSS[.ss]N/S DDDMMSS[.ss]E/W."
+      },
+      "dm_compact": {
+        "pattern": "(?P<lat_deg>\\d{2})(?P<lat_min>\\d{2})(?P<lat_hem>[NS])\\s*(?P<lon_deg>\\d{3})(?P<lon_min>\\d{2})(?P<lon_hem>[EW])",
+        "examples": [
+          "3426N13514E",
+          "4700N01140E"
+        ],
+        "description": "Degrees and minutes coordinate format DDMMN/S DDDMME/W (used in Q-line and SIGMETs)."
+      },
+      "ofp_waypoint_dm_decimal": {
+        "pattern": "(?P<lat_hem>[NS])(?P<lat_deg>\\d{2})(?P<lat_min>\\d{2}(?:\\.\\d+)?)\\s+(?P<lon_hem>[EW])(?P<lon_deg>\\d{3})(?P<lon_min>\\d{2}(?:\\.\\d+)?)",
+        "examples": [
+          "N3426.1 E13514.0",
+          "N3130 E13750"
+        ],
+        "description": "SimBrief LIDO Flight Log & SIGMET coordinate format N/S DDMM.m E/W DDDMM.m."
+      }
+    },
+    "spatial_geometries": {
+      "point_psn": {
+        "pattern": "PSN:\\s*(\\d{6}(?:\\.\\d+)?[NS]\\d{7}(?:\\.\\d+)?[EW])(?:\\s+ELEV:\\s*(\\d+)\\s*(FT|M)\\s*(AMSL|AGL)?)?",
+        "examples": [
+          "PSN: 343243.0N1352552.0E ELEV: 374FT AMSL"
+        ]
+      },
+      "circle_radius": {
+        "pattern": "RADIUS\\s+(\\d+(?:\\.\\d+)?)\\s*(M|KM|NM|FT)\\s+CENTER\\s+(\\d{6}(?:\\.\\d+)?[NS]\\d{7}(?:\\.\\d+)?[EW])",
+        "examples": [
+          "RADIUS 60M CENTER 353751N1395305E"
+        ]
+      },
+      "polygon_bounded_by": {
+        "pattern": "BOUNDED BY FLW POINTS\\s+((?:\\d{6}(?:\\.\\d+)?[NS]\\d{7}(?:\\.\\d+)?[EW](?:\\s*-\\s*)?)+)",
+        "examples": [
+          "BOUNDED BY FLW POINTS 351934N1384902E - 351821N1385059E - 351624N1384859E - 351703N1384809E - 351934N1384902E"
+        ]
+      },
+      "line_corridor": {
+        "pattern": "(\\d+(?:\\.\\d+)?)\\s*(M|KM|NM|FT)\\s+EITHER SIDE OF A LINE\\s+((?:\\d{6}(?:\\.\\d+)?[NS]\\d{7}(?:\\.\\d+)?[EW](?:\\s*-\\s*)?)+)",
+        "examples": [
+          "70M EITHER SIDE OF A LINE 352247.14N1394006.12E - 352132.68N1394006.12E - 352132.68N1394135.40E - 352247.14N1394135.40E"
+        ]
+      },
+      "polygon_minor_arc": {
+        "pattern": "THE LINE CONNECTING\\s+(\\d{6}(?:\\.\\d+)?[NS]\\d{7}(?:\\.\\d+)?[EW])\\s+TO\\s+(\\d{6}(?:\\.\\d+)?[NS]\\d{7}(?:\\.\\d+)?[EW])\\s+IS THE\\s+MINOR ARC WITH A RADIUS OF\\s+(\\d+(?:\\.\\d+)?)\\s*(NM|KM|M)\\s+FM\\s+(\\d{6}(?:\\.\\d+)?[NS]\\d{7}(?:\\.\\d+)?[EW])",
+        "examples": [
+          "THE LINE CONNECTING 253107N1280953E TO 255335N1283000E IS THE MINOR ARC WITH A RADIUS OF 50NM FM 261230N1273834E"
+        ]
+      }
+    },
+    "vertical_limits": {
+      "f_g_limits": {
+        "pattern": "F\\)\\s*(GND|SFC|FL\\s*\\d+|\\d+\\s*(?:FT|M)\\s*(?:AMSL|AGL)?)\\s+G\\)\\s*(UNL|FL\\s*\\d+|\\d+\\s*(?:FT|M)\\s*(?:AMSL|AGL)?)",
+        "examples": [
+          "F) GND  G) 821FT AGL",
+          "F) SFC  G) 13900FT AMSL",
+          "F) SFC  G) UNL",
+          "F) SFC  G) FL600"
+        ],
+        "conversion_rules": {
+          "GND": 0,
+          "SFC": 0,
+          "UNL": 99900,
+          "FL_multiplier_ft": 100,
+          "M_to_FT_multiplier": 3.28084
+        }
+      }
+    },
+    "temporal_schedules": {
+      "lido_day_ranges_and_time": {
+        "pattern": "^\\s*((?:\\d{2}(?:-\\d{2})?,?\\s*)+)(\\d{4}/\\d{4})\\s*$",
+        "examples": [
+          "20-21 24 26-28 1400/2330",
+          "18 22-23 25 29-30 1500/2130",
+          "03-04 08 10-11 15 17-18 22 24-25 29 1530/2130",
+          "20-22 24 25 2330/0730"
+        ],
+        "semantics": "Day numbers refer to days of the current bulletin month (e.g., September 2026). A time window HHMM/HHMM where end < start (e.g. 2330/0730 or 2200/1300) crosses UTC midnight into the following calendar day (day D at start_time to day D+1 at end_time)."
+      },
+      "lido_multi_month_schedule": {
+        "pattern": "^\\s*(?:(\\d{2})\\s+([A-Z]{3})\\s*)+(\\d{4}/\\d{4})\\s*$",
+        "examples": [
+          "13 OCT 25 NOV 15 0100/0700"
+        ],
+        "semantics": "Explicit day and month schedule blocks followed by UTC time window."
+      },
+      "daily_time_window_only": {
+        "pattern": "^\\s*(\\d{4}/\\d{4})\\s*$",
+        "examples": [
+          "2200/1300",
+          "2300/1500",
+          "2022/0827",
+          "0030/0600"
+        ],
+        "semantics": "Applies daily throughout the NOTAM validity period from start UTC to end UTC (crossing midnight if end < start)."
+      },
+      "ten_digit_validity_pair": {
+        "pattern": "(\\d{10})/(\\d{10})",
+        "examples": [
+          "2609202200/2609212200",
+          "2609211200/2609212200"
+        ],
+        "semantics": "YYMMDDhhmm UTC start to YYMMDDhhmm UTC end (used in Route CDR tables)."
+      }
+    }
+  },
+  "spatial_filtering_thresholds": {
+    "enroute_lateral_buffer_nm": 20.0,
+    "terminal_lateral_buffer_nm": 10.0,
+    "vertical_buffer_ft": 2000.0,
+    "airport_obstacle_relevance_radius_nm": 8.0,
+    "airport_obstacle_min_height_ft_amsl": 500.0
+  }
+}
