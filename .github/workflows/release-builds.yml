@@ -22,11 +22,13 @@ jobs:
       - name: Install Python Dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install fastapi uvicorn pydantic pymupdf pdfplumber shapely pyproj pytest httpx python-multipart
+          pip install fastapi uvicorn pydantic pymupdf pdfplumber shapely pyproj pytest httpx httpx2 python-multipart
 
       - name: Run 4D Spatial-Temporal Filtering Test Suite (45 Golden Cases + 467 NOTAMs)
+        env:
+          PYTHONPATH: .
         run: |
-          pytest backend/tests/test_4d_filtering.py -v
+          python -m pytest backend/tests/test_4d_filtering.py -v
 
   build-cross-platform-desktop:
     name: Build Desktop EFB (${{ matrix.os }})

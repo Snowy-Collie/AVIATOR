@@ -1,4 +1,4 @@
-import React, { Component, ErrorInfo, ReactNode, useEffect, useRef, useState } from 'react';
+import React, { Component, ErrorInfo, ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import { MapboxOverlay } from '@deck.gl/mapbox';
 import { PolygonLayer, PathLayer, ScatterplotLayer, LineLayer, TextLayer } from '@deck.gl/layers';
@@ -16,6 +16,11 @@ import {
   CameraViewState,
   ParsedNotam,
 } from '../types/aviation';
+import {
+  AVIATION_GRATICULE_GEOJSON,
+  JAPAN_LAND_GEOJSON,
+  OFFLINE_DARK_AVIATION_STYLE,
+} from '../data/offlineJapanBasemap';
 
 interface MapViewportProps {
   benchmarkData: BenchmarkNH990Response;
@@ -29,24 +34,20 @@ interface MapViewportProps {
 }
 
 const DARK_BASEMAP_STYLE = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
-
-// Inline offline fallback dark style so MapLibre + Deck.gl 3D volumes always render even with zero internet
-const OFFLINE_DARK_FALLBACK_STYLE: any = {
-  version: 8,
-  name: 'AVIATOR Offline Dark Avionics Basemap',
-  sources: {},
-  layers: [
-    {
-      id: 'background',
-      type: 'background',
-      paint: {
-        'background-color': '#09090b',
-      },
-    },
-  ],
-};
-
 const ALT_EXAGGERATION_REGIONAL = 3.2;
+
+function detectWebGLSupport(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl =
+      canvas.getContext('webgl2', { failIfMajorPerformanceCaveat: false }) ||
+      canvas.getContext('webgl', { failIfMajorPerformanceCaveat: false }) ||
+      canvas.getContext('experimental-webgl');
+    return Boolean(gl);
+  } catch {
+    return false;
+  }
+}
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -93,6 +94,415 @@ class MapErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
   }
 }
 
+interface HoverInfoState {
+  x: number;
+  y: number;
+  title: string;
+  subtitle: string;
+  badge?: string;
+}
+
+/**
+ * Built-in Interactive 2D Mercator SVG Avionics Chart Fallback.
+ * Activates automatically if WebGL is unavailable or encounters a GPU/driver context failure in Electron,
+ * ensuring the EFB map can never turn white or blank.
+ */
+const Fallback2DAvionicsChart: React.FC<{
+  benchmarkData: BenchmarkNH990Response;
+  showFilteredNoise: boolean;
+  showWeatherHazards: boolean;
+  showCorridorBuffer: boolean;
+  selectedNotam: ParsedNotam | null;
+  onSelectNotam: (notam: ParsedNotam) => void;
+  viewState: CameraViewState;
+  onChangeViewState: (vs: CameraViewState) => void;
+  onHover: (info: HoverInfoState | null) => void;
+  reason: string;
+  onRetryWebGL: () => void;
+}> = ({
+  benchmarkData,
+  showFilteredNoise,
+  showWeatherHazards,
+  showCorridorBuffer,
+  selectedNotam,
+  onSelectNotam,
+  viewState,
+  onChangeViewState,
+  onHover,
+  reason,
+  onRetryWebGL,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [size, setSize] = useState<{ width: number; height: number }>({ width: 960, height: 600 });
+  const dragRef = useRef<{ startX: number; startY: number; startLon: number; startLat: number } | null>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setSize({ width: rect.width, height: rect.height });
+      }
+    };
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const mercatorY = (lat: number) => {
+    const clamped = Math.max(-85, Math.min(85, lat));
+    const rad = (clamped * Math.PI) / 180;
+    return Math.log(Math.tan(Math.PI / 4 + rad / 2));
+  };
+
+  const centerX = ((viewState.longitude + 180) / 360) * 512 * Math.pow(2, viewState.zoom);
+  const centerY = (0.5 - mercatorY(viewState.latitude) / (2 * Math.PI)) * 512 * Math.pow(2, viewState.zoom);
+
+  const project = (lon: number, lat: number): [number, number] => {
+    const worldSize = 512 * Math.pow(2, viewState.zoom);
+    const wx = ((lon + 180) / 360) * worldSize;
+    const wy = (0.5 - mercatorY(lat) / (2 * Math.PI)) * worldSize;
+    return [wx - centerX + size.width / 2, wy - centerY + size.height / 2];
+  };
+
+  const ringToSvgPoints = (ring: number[][]): string => {
+    if (!Array.isArray(ring)) return '';
+    return ring
+      .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]))
+      .map((pt) => {
+        const [x, y] = project(pt[0], pt[1]);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(' ');
+  };
+
+  const handleMouseDown = (e: React.MouseEvent) => {
+    dragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      startLon: viewState.longitude,
+      startLat: viewState.latitude,
+    };
+  };
+
+  const handleMouseMove = (e: React.MouseEvent) => {
+    if (!dragRef.current) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    const degPerPxLon = 360 / (512 * Math.pow(2, viewState.zoom));
+    const cosLat = Math.max(0.2, Math.cos((dragRef.current.startLat * Math.PI) / 180));
+    onChangeViewState({
+      ...viewState,
+      longitude: dragRef.current.startLon - dx * degPerPxLon,
+      latitude: Math.max(-80, Math.min(80, dragRef.current.startLat + dy * degPerPxLon * cosLat)),
+      transitionDuration: 0,
+    });
+  };
+
+  const handleMouseUp = () => {
+    dragRef.current = null;
+  };
+
+  const handleWheel = (e: React.WheelEvent) => {
+    const delta = e.deltaY > 0 ? -0.45 : 0.45;
+    const nextZoom = Math.max(3, Math.min(16, viewState.zoom + delta));
+    onChangeViewState({
+      ...viewState,
+      zoom: nextZoom,
+      transitionDuration: 0,
+    });
+  };
+
+  const wps = Array.isArray(benchmarkData.trajectory_4d) ? benchmarkData.trajectory_4d : [];
+  const rawWxFeatures = benchmarkData.weather_analysis?.hazards_geojson?.features || [];
+  const corridorFeatures = benchmarkData.corridor_geojson_3d?.features || [];
+  const activeNotams = useMemo(() => {
+    const base = Array.isArray(benchmarkData.kept_notams) ? [...benchmarkData.kept_notams] : [];
+    if (selectedNotam && !base.some((n) => n.notam_id === selectedNotam.notam_id)) {
+      base.push(selectedNotam);
+    }
+    return base;
+  }, [benchmarkData.kept_notams, selectedNotam]);
+
+  const runwayPolys = useMemo(() => {
+    const items: any[] = [];
+    const airportsGis = benchmarkData.airport_runways_gis || {};
+    Object.values(airportsGis).forEach((ap: any) => {
+      Object.values(ap?.runways || {}).forEach((rwy: any) => {
+        if (!Array.isArray(rwy?.geojson_polygon?.coordinates?.[0])) return;
+        let status: 'CLOSED' | 'DOWNGRADED' | 'PLANNED_ACTIVE' | 'NORMAL' = 'NORMAL';
+        if (ap.icao === 'RJBB' && rwy.runway_pair_id === '06L/24R') status = 'CLOSED';
+        else if (ap.icao === 'RJBB' && rwy.runway_pair_id === '06R/24L') status = 'PLANNED_ACTIVE';
+        else if (ap.icao === 'RJTT' && rwy.runway_pair_id === '16L/34R') status = 'DOWNGRADED';
+        else if (ap.icao === 'RJSN' && rwy.runway_pair_id === '10/28') status = 'DOWNGRADED';
+        items.push({ ...rwy, airport_icao: ap.icao, status });
+      });
+    });
+    return items;
+  }, [benchmarkData.airport_runways_gis]);
+
+  return (
+    <div
+      ref={containerRef}
+      onMouseDown={handleMouseDown}
+      onMouseMove={handleMouseMove}
+      onMouseUp={handleMouseUp}
+      onMouseLeave={handleMouseUp}
+      onWheel={handleWheel}
+      className="relative w-full h-full min-h-[400px] bg-[#09090b] cursor-grab active:cursor-grabbing overflow-hidden"
+    >
+      <svg width={size.width} height={size.height} className="block w-full h-full">
+        <rect width={size.width} height={size.height} fill="#09090b" />
+
+        {/* 2-Degree Aviation Graticule */}
+        {AVIATION_GRATICULE_GEOJSON.features.map((f, idx) => {
+          const pts = ringToSvgPoints(f.geometry.coordinates);
+          return (
+            <polyline
+              key={`grat-${idx}`}
+              points={pts}
+              fill="none"
+              stroke="rgba(100, 210, 255, 0.08)"
+              strokeWidth={1}
+            />
+          );
+        })}
+
+        {/* Japan & East Asia Offline Landmasses */}
+        {JAPAN_LAND_GEOJSON.features.map((f, idx) => (
+          <polygon
+            key={`land-${idx}`}
+            points={ringToSvgPoints(f.geometry.coordinates[0])}
+            fill="#161922"
+            stroke="#2e374d"
+            strokeWidth={1.2}
+          />
+        ))}
+
+        {/* Weather SIGMET Hazards */}
+        {showWeatherHazards &&
+          rawWxFeatures.map((f: any, idx: number) => {
+            if (f?.geometry?.type === 'Polygon' && Array.isArray(f?.geometry?.coordinates?.[0])) {
+              const isTc = f.properties?.hazard_type?.includes('TROPICAL_CYCLONE');
+              return (
+                <polygon
+                  key={`wx-poly-${idx}`}
+                  points={ringToSvgPoints(f.geometry.coordinates[0])}
+                  fill={isTc ? 'rgba(255,69,58,0.16)' : 'rgba(255,159,10,0.22)'}
+                  stroke={isTc ? 'rgba(255,69,58,0.8)' : 'rgba(255,159,10,0.85)'}
+                  strokeWidth={1.6}
+                  onMouseMove={(e) =>
+                    onHover({
+                      x: e.clientX,
+                      y: e.clientY,
+                      title: f.properties?.name || 'Weather SIGMET',
+                      subtitle: f.properties?.raw_text || '',
+                      badge: f.properties?.hazard_type,
+                    })
+                  }
+                  onMouseLeave={() => onHover(null)}
+                />
+              );
+            }
+            if (f?.geometry?.type === 'LineString' && Array.isArray(f?.geometry?.coordinates)) {
+              return (
+                <polyline
+                  key={`wx-line-${idx}`}
+                  points={ringToSvgPoints(f.geometry.coordinates)}
+                  fill="none"
+                  stroke="rgba(255,69,58,0.85)"
+                  strokeWidth={2.5}
+                  strokeDasharray="6 4"
+                />
+              );
+            }
+            return null;
+          })}
+
+        {/* Filtered Noise NOTAMs (when toggled) */}
+        {showFilteredNoise &&
+          Array.isArray(benchmarkData.filtered_notams) &&
+          benchmarkData.filtered_notams.map((n) => {
+            const ring = n?.geometry_3d?.geojson?.coordinates?.[0];
+            if (n?.geometry_3d?.geojson?.type !== 'Polygon' || !Array.isArray(ring)) return null;
+            return (
+              <polygon
+                key={`noise-${n.notam_id}`}
+                points={ringToSvgPoints(ring)}
+                fill="rgba(161,161,170,0.16)"
+                stroke="rgba(191,90,242,0.55)"
+                strokeWidth={1}
+                className="cursor-pointer"
+                onClick={() => onSelectNotam(n)}
+              />
+            );
+          })}
+
+        {/* ±20 NM Safety Corridor Buffer */}
+        {showCorridorBuffer &&
+          corridorFeatures.map((f: any, idx: number) => {
+            const ring = f?.geometry?.coordinates?.[0];
+            if (!Array.isArray(ring)) return null;
+            return (
+              <polygon
+                key={`corr-${idx}`}
+                points={ringToSvgPoints(ring)}
+                fill="rgba(10,132,255,0.10)"
+                stroke="rgba(100,210,255,0.38)"
+                strokeWidth={1}
+              />
+            );
+          })}
+
+        {/* Active Relevant NOTAM Threat Polygons */}
+        {activeNotams.map((n) => {
+          const ring = n?.geometry_3d?.geojson?.coordinates?.[0];
+          if (n?.geometry_3d?.geojson?.type !== 'Polygon' || !Array.isArray(ring)) return null;
+          const isSel = selectedNotam?.notam_id === n.notam_id;
+          const lvl = n.filter_result?.threat_level;
+          const fill =
+            lvl === 'CRITICAL'
+              ? isSel
+                ? 'rgba(255,69,58,0.68)'
+                : 'rgba(255,69,58,0.36)'
+              : lvl === 'WARNING'
+              ? isSel
+                ? 'rgba(255,159,10,0.65)'
+                : 'rgba(255,159,10,0.34)'
+              : 'rgba(10,132,255,0.32)';
+          const stroke = isSel
+            ? '#ffffff'
+            : lvl === 'CRITICAL'
+            ? '#ff786e'
+            : lvl === 'WARNING'
+            ? '#ffd60a'
+            : '#64d2ff';
+          return (
+            <polygon
+              key={`notam-${n.notam_id}`}
+              points={ringToSvgPoints(ring)}
+              fill={fill}
+              stroke={stroke}
+              strokeWidth={isSel ? 2.5 : 1.5}
+              className="cursor-pointer"
+              onClick={() => onSelectNotam(n)}
+              onMouseMove={(e) =>
+                onHover({
+                  x: e.clientX,
+                  y: e.clientY,
+                  title: `${n.notam_id} [${n.location_icao}] — ${lvl}`,
+                  subtitle: n.plain_english_translation,
+                  badge: n.category,
+                })
+              }
+              onMouseLeave={() => onHover(null)}
+            />
+          );
+        })}
+
+        {/* High-Detail Airport Runways */}
+        {runwayPolys.map((rwy, idx) => (
+          <polygon
+            key={`rwy-${idx}`}
+            points={ringToSvgPoints(rwy.geojson_polygon.coordinates[0])}
+            fill={
+              rwy.status === 'CLOSED'
+                ? '#ff453a'
+                : rwy.status === 'DOWNGRADED'
+                ? '#ff9f0a'
+                : rwy.status === 'PLANNED_ACTIVE'
+                ? '#30d158'
+                : '#71717a'
+            }
+            stroke="#ffffff"
+            strokeWidth={1.2}
+          />
+        ))}
+
+        {/* Flight Route Trajectory Line */}
+        {wps.length > 1 && (
+          <polyline
+            points={wps.map((w) => project(w.lon, w.lat).map((v) => v.toFixed(1)).join(',')).join(' ')}
+            fill="none"
+            stroke="#64D2FF"
+            strokeWidth={3}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+
+        {/* Waypoint Nodes & Labels */}
+        {wps.map((w) => {
+          const [x, y] = project(w.lon, w.lat);
+          const isMajor = ['RJBB', 'UPMIN', 'DOPDA', 'KEC', 'TOC', 'MENUR', 'TOD', 'AKSEL', 'WALLY', 'RJTT'].includes(
+            w.ident
+          );
+          const fill =
+            w.ident === 'RJBB' || w.ident === 'RJTT'
+              ? '#30D158'
+              : w.ident === 'TOC' || w.ident === 'TOD'
+              ? '#FF9F0A'
+              : '#0A84FF';
+          return (
+            <g key={`wp-${w.sequence}-${w.ident}`}>
+              <circle
+                cx={x}
+                cy={y}
+                r={isMajor ? 5 : 3.5}
+                fill={fill}
+                stroke="#09090b"
+                strokeWidth={1.5}
+                onMouseMove={(e) =>
+                  onHover({
+                    x: e.clientX,
+                    y: e.clientY,
+                    title: `${w.sequence}. ${w.ident} (${w.airway_or_procedure})`,
+                    subtitle: `Alt: ${w.altitude_ft.toLocaleString()} ft (FL${w.flight_level}) | ETO: ${w.eto_utc.slice(
+                      11,
+                      16
+                    )}Z`,
+                    badge: w.phase,
+                  })
+                }
+                onMouseLeave={() => onHover(null)}
+              />
+              {isMajor && (
+                <text
+                  x={x + 7}
+                  y={y - 6}
+                  fill="#f4f4f5"
+                  fontSize="10.5"
+                  fontFamily='"SF Mono", "JetBrains Mono", monospace'
+                  fontWeight={600}
+                >
+                  {w.ident === 'TOC' || w.ident === 'TOD' ? `${w.ident} (FL${w.flight_level})` : w.ident}
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+
+      {/* Subtle 2D Fallback Mode Indicator & Retry Button */}
+      <div className="absolute bottom-4 left-4 apple-pill-hud rounded-full px-3 py-1.5 text-[11px] flex items-center gap-2.5 z-10">
+        <span className="w-2 h-2 rounded-full bg-[#FF9F0A]" />
+        <span className="text-zinc-300" title={reason}>
+          2D Avionics Chart (WebGL Fallback)
+        </span>
+        <button
+          onClick={onRetryWebGL}
+          className="apple-press inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#0A84FF]/25 hover:bg-[#0A84FF]/40 text-[#64D2FF] text-[10px] font-semibold"
+        >
+          <RefreshCw className="w-2.5 h-2.5" />
+          <span>Retry 3D</span>
+        </button>
+      </div>
+    </div>
+  );
+};
+
 const MapViewportInner: React.FC<MapViewportProps> = ({
   benchmarkData,
   showFilteredNoise,
@@ -109,80 +519,190 @@ const MapViewportInner: React.FC<MapViewportProps> = ({
 
   const [showWeatherHazards, setShowWeatherHazards] = useState<boolean>(true);
   const [showCorridorBuffer, setShowCorridorBuffer] = useState<boolean>(true);
-  const [hoverInfo, setHoverInfo] = useState<{
-    x: number;
-    y: number;
-    title: string;
-    subtitle: string;
-    badge?: string;
-  } | null>(null);
+  const [basemapMode, setBasemapMode] = useState<'OFFLINE_CHART' | 'CARTO_DARK'>('OFFLINE_CHART');
+  const [webglFallbackReason, setWebglFallbackReason] = useState<string | null>(() =>
+    detectWebGLSupport() ? null : 'WebGL context not supported by host GPU driver'
+  );
+  const [retryNonce, setRetryNonce] = useState<number>(0);
+  const [hoverInfo, setHoverInfo] = useState<HoverInfoState | null>(null);
 
   useEffect(() => {
-    if (!mapContainerRef.current || mapRef.current) return;
+    if (webglFallbackReason || !mapContainerRef.current || mapRef.current) return;
 
-    let switchedToFallback = false;
+    let isDisposed = false;
+    let usingRemoteStyle = false;
+    let remoteErrorCount = 0;
+    const abortController = new AbortController();
 
-    const map = new maplibregl.Map({
-      container: mapContainerRef.current,
-      style: DARK_BASEMAP_STYLE,
-      center: [viewState.longitude, viewState.latitude],
-      zoom: viewState.zoom,
-      pitch: viewState.pitch,
-      bearing: viewState.bearing,
-      maxPitch: 75,
-      attributionControl: false,
-    });
+    let map: maplibregl.Map | null = null;
+    let overlay: MapboxOverlay | null = null;
+    let resizeObserver: ResizeObserver | null = null;
+    let canvasEl: HTMLCanvasElement | null = null;
 
-    // If remote CartoDB dark style fails (e.g. offline mode in .exe), switch seamlessly to inline dark style
-    map.on('error', (e: any) => {
-      if (!switchedToFallback && e && (e.error?.status || e.error?.message?.includes('Failed to fetch') || e.error?.message?.includes('style'))) {
-        switchedToFallback = true;
+    const handleContextLost = (e: Event) => {
+      e.preventDefault();
+      if (!isDisposed) {
+        setWebglFallbackReason('WebGL rendering context lost on GPU driver');
+      }
+    };
+
+    try {
+      // 1. Always initialize immediately with our 100%-offline dark aviation basemap so the map renders
+      //    in <50ms with zero external network dependencies and can never stall on a white/blank screen.
+      map = new maplibregl.Map({
+        container: mapContainerRef.current,
+        style: OFFLINE_DARK_AVIATION_STYLE,
+        center: [viewState.longitude, viewState.latitude],
+        zoom: viewState.zoom,
+        pitch: is3DView ? viewState.pitch : 0,
+        bearing: is3DView ? viewState.bearing : 0,
+        maxPitch: 75,
+        antialias: true,
+        failIfMajorPerformanceCaveat: false,
+        attributionControl: false,
+      } as any);
+
+      canvasEl = map.getCanvas();
+      canvasEl?.addEventListener('webglcontextlost', handleContextLost, false);
+
+      // Revert seamlessly to embedded offline chart if remote CartoDB tiles fail after upgrade
+      map.on('error', (e: any) => {
+        if (isDisposed || !map) return;
+        const msg = String(e?.error?.message || e?.message || '');
+        if (msg.toLowerCase().includes('webgl')) {
+          setWebglFallbackReason(msg);
+          return;
+        }
+        if (usingRemoteStyle) {
+          remoteErrorCount += 1;
+          if (remoteErrorCount >= 2) {
+            usingRemoteStyle = false;
+            setBasemapMode('OFFLINE_CHART');
+            try {
+              map.setStyle(OFFLINE_DARK_AVIATION_STYLE);
+            } catch {
+              // ignore
+            }
+          }
+        }
+      });
+
+      // 2. Attach Deck.gl overlay explicitly pinned to WebGL (avoids unstable WebGPU probing in Electron 33)
+      overlay = new MapboxOverlay({
+        interleaved: false,
+        layers: [],
+        deviceProps: { type: 'webgl' },
+        onError: (err: Error) => {
+          console.error('Deck.gl overlay error:', err);
+          if (!isDisposed && err?.message?.toLowerCase().includes('webgl')) {
+            setWebglFallbackReason(err.message);
+          }
+        },
+      } as any);
+
+      map.addControl(overlay as unknown as maplibregl.IControl);
+      map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
+
+      mapRef.current = map;
+      deckOverlayRef.current = overlay;
+
+      // 3. Continuously keep MapLibre canvas sized to container (fixes 0x0 Electron mount/resize blank canvas)
+      resizeObserver = new ResizeObserver(() => {
         try {
-          map.setStyle(OFFLINE_DARK_FALLBACK_STYLE);
+          map?.resize();
         } catch {
           // ignore
         }
-      }
-    });
+      });
+      resizeObserver.observe(mapContainerRef.current);
 
-    const overlay = new MapboxOverlay({
-      interleaved: false,
-      layers: [],
-    });
+      const resizeTimer = setTimeout(() => {
+        try {
+          map?.resize();
+        } catch {
+          // ignore
+        }
+      }, 150);
 
-    map.addControl(overlay as unknown as maplibregl.IControl);
-    map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
+      // 4. Probe remote CartoDB Dark Matter style in background with a strict 6s timeout.
+      //    Only upgrade if fetched cleanly; otherwise stay on the crisp embedded offline Japan chart.
+      const fetchTimeout = setTimeout(() => abortController.abort(), 6000);
+      fetch(DARK_BASEMAP_STYLE, { signal: abortController.signal })
+        .then((resp) => {
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          return resp.json();
+        })
+        .then((remoteStyleJson) => {
+          clearTimeout(fetchTimeout);
+          if (
+            isDisposed ||
+            !map ||
+            !remoteStyleJson ||
+            remoteStyleJson.version !== 8 ||
+            !Array.isArray(remoteStyleJson.layers)
+          ) {
+            return;
+          }
+          usingRemoteStyle = true;
+          remoteErrorCount = 0;
+          map.setStyle(DARK_BASEMAP_STYLE);
+          setBasemapMode('CARTO_DARK');
+          map.once('styledata', () => {
+            try {
+              map?.resize();
+            } catch {
+              // ignore
+            }
+          });
+        })
+        .catch(() => {
+          clearTimeout(fetchTimeout);
+          // Stay cleanly on OFFLINE_DARK_AVIATION_STYLE without any error or blank canvas
+        });
 
-    mapRef.current = map;
-    deckOverlayRef.current = overlay;
-
-    // Trigger resize on next tick so Electron window dimensions are always locked in
-    const timer = setTimeout(() => {
-      map.resize();
-    }, 150);
-
-    return () => {
-      clearTimeout(timer);
-      map.remove();
-      mapRef.current = null;
-      deckOverlayRef.current = null;
-    };
-  }, []);
+      return () => {
+        isDisposed = true;
+        clearTimeout(resizeTimer);
+        clearTimeout(fetchTimeout);
+        abortController.abort();
+        resizeObserver?.disconnect();
+        canvasEl?.removeEventListener('webglcontextlost', handleContextLost, false);
+        try {
+          map?.remove();
+        } catch {
+          // ignore
+        }
+        mapRef.current = null;
+        deckOverlayRef.current = null;
+      };
+    } catch (err: any) {
+      console.error('MapLibre / Deck.gl initialization failed, switching to 2D Avionics fallback:', err);
+      setWebglFallbackReason(err?.message || 'Failed to initialize WebGL 3D map');
+      return () => {
+        isDisposed = true;
+        abortController.abort();
+      };
+    }
+  }, [webglFallbackReason, retryNonce]);
 
   useEffect(() => {
-    if (!mapRef.current) return;
-    mapRef.current.flyTo({
-      center: [viewState.longitude, viewState.latitude],
-      zoom: viewState.zoom,
-      pitch: is3DView ? viewState.pitch : 0,
-      bearing: is3DView ? viewState.bearing : 0,
-      duration: viewState.transitionDuration ?? 1100,
-      essential: true,
-    });
-  }, [viewState, is3DView]);
+    if (!mapRef.current || webglFallbackReason) return;
+    try {
+      mapRef.current.flyTo({
+        center: [viewState.longitude, viewState.latitude],
+        zoom: viewState.zoom,
+        pitch: is3DView ? viewState.pitch : 0,
+        bearing: is3DView ? viewState.bearing : 0,
+        duration: viewState.transitionDuration ?? 1100,
+        essential: true,
+      });
+    } catch {
+      // ignore
+    }
+  }, [viewState, is3DView, webglFallbackReason]);
 
   useEffect(() => {
-    if (!deckOverlayRef.current || !benchmarkData) return;
+    if (!deckOverlayRef.current || !benchmarkData || webglFallbackReason) return;
 
     const layers: any[] = [];
     const zScale = is3DView ? ALT_EXAGGERATION_REGIONAL : 0.01;
@@ -512,11 +1032,10 @@ const MapViewportInner: React.FC<MapViewportProps> = ({
       }),
       new TextLayer({
         id: 'nh990-waypoint-labels',
-        data: wps.filter(
-          (w) =>
-            ['RJBB', 'UPMIN', 'DOPDA', 'KEC', 'TOC', 'MENUR', 'TOD', 'AKSEL', 'WALLY', 'RJTT'].includes(
-              w.ident
-            )
+        data: wps.filter((w) =>
+          ['RJBB', 'UPMIN', 'DOPDA', 'KEC', 'TOC', 'MENUR', 'TOD', 'AKSEL', 'WALLY', 'RJTT'].includes(
+            w.ident
+          )
         ),
         getPosition: (w: any) => [
           w.lon,
@@ -535,7 +1054,11 @@ const MapViewportInner: React.FC<MapViewportProps> = ({
       })
     );
 
-    deckOverlayRef.current.setProps({ layers });
+    try {
+      deckOverlayRef.current.setProps({ layers });
+    } catch (err: any) {
+      console.error('Deck.gl setProps error:', err);
+    }
   }, [
     benchmarkData,
     showFilteredNoise,
@@ -543,6 +1066,8 @@ const MapViewportInner: React.FC<MapViewportProps> = ({
     selectedNotam,
     showWeatherHazards,
     showCorridorBuffer,
+    webglFallbackReason,
+    retryNonce,
   ]);
 
   const flyToFullRoute = () => {
@@ -580,12 +1105,44 @@ const MapViewportInner: React.FC<MapViewportProps> = ({
 
   return (
     <div className="relative w-full h-full min-h-[400px] bg-[#09090b] overflow-hidden select-none">
-      {/* MapLibre + Deck.gl Canvas */}
-      <div
-        ref={mapContainerRef}
-        className="w-full h-full min-h-[400px]"
-        style={{ backgroundColor: '#09090b' }}
-      />
+      {/* MapLibre + Deck.gl 3D WebGL Canvas OR Built-in 2D Avionics Chart Fallback */}
+      {webglFallbackReason ? (
+        <Fallback2DAvionicsChart
+          benchmarkData={benchmarkData}
+          showFilteredNoise={showFilteredNoise}
+          showWeatherHazards={showWeatherHazards}
+          showCorridorBuffer={showCorridorBuffer}
+          selectedNotam={selectedNotam}
+          onSelectNotam={onSelectNotam}
+          viewState={viewState}
+          onChangeViewState={onChangeViewState}
+          onHover={setHoverInfo}
+          reason={webglFallbackReason}
+          onRetryWebGL={() => {
+            setWebglFallbackReason(null);
+            setRetryNonce((n) => n + 1);
+          }}
+        />
+      ) : (
+        <>
+          <div
+            ref={mapContainerRef}
+            className="w-full h-full min-h-[400px]"
+            style={{ backgroundColor: '#09090b' }}
+          />
+          {/* Subtle Basemap Mode Pill (Bottom Left) */}
+          <div className="absolute bottom-4 left-4 apple-pill-hud rounded-full px-3 py-1 text-[10.5px] flex items-center gap-1.5 pointer-events-none z-10 text-zinc-400">
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                basemapMode === 'CARTO_DARK' ? 'bg-[#30D158]' : 'bg-[#64D2FF]'
+              }`}
+            />
+            <span>
+              {basemapMode === 'CARTO_DARK' ? 'CartoDB Dark Matter' : 'Offline Avionics Chart'}
+            </span>
+          </div>
+        </>
+      )}
 
       {/* Top iPadOS Floating Frosted Glass Camera Pills (Pure Operational EFB Presets Only) */}
       <div className="absolute top-3.5 left-3.5 right-3.5 flex flex-wrap items-center justify-between gap-2.5 pointer-events-none z-10">
