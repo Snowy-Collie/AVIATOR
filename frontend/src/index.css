@@ -86,3 +86,20 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.26);
 }
+
+/* Dark Cockpit Styling for MapLibre Nautical Scale Bar */
+.maplibregl-ctrl-bottom-left {
+  left: 42px !important;
+  bottom: 4px !important;
+}
+
+.maplibregl-ctrl-scale {
+  background: rgba(9, 9, 11, 0.72) !important;
+  backdrop-filter: blur(12px);
+  color: #d4d4d8 !important;
+  border: 1.5px solid rgba(100, 210, 255, 0.55) !important;
+  border-top: none !important;
+  font-family: "SF Mono", "JetBrains Mono", monospace !important;
+  font-size: 10px !important;
+  border-radius: 0 0 4px 4px;
+}

@@ -6,6 +6,9 @@ on:
       - 'v*'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   backend-pytest-verification:
     name: Verify 4D GIS Filtering Engine (Pytest TDD Suite)
@@ -78,3 +81,24 @@ jobs:
         with:
           name: aviator-efb-${{ matrix.os }}
           path: ${{ matrix.artifact_glob }}
+
+  publish-github-release:
+    name: Publish Installers to GitHub Release
+    needs: [backend-pytest-verification, build-cross-platform-desktop]
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.backend-pytest-verification.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download All Built Desktop Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: List Release Assets
+        run: ls -lh release-assets/
+
+      - name: Attach Installers to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

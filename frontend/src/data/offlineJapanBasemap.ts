@@ -198,6 +198,67 @@ function buildGraticuleGeoJSON(): SimpleGeoJSONCollection {
 
 export const AVIATION_GRATICULE_GEOJSON: SimpleGeoJSONCollection = buildGraticuleGeoJSON();
 
+/** Global 15-degree Lat/Lon Graticule for 3D Globe & World Aviation Charts (highlights Equator & 180° Date Line). */
+export function buildGlobalGraticuleGeoJSON(stepDeg = 15): SimpleGeoJSONCollection {
+  const features: SimpleGeoJSONFeature[] = [];
+
+  // Meridians (-180 to 180)
+  for (let lon = -180; lon <= 180; lon += stepDeg) {
+    const coords: number[][] = [];
+    for (let lat = -85; lat <= 85; lat += 5) {
+      coords.push([lon, lat]);
+    }
+    const kind =
+      Math.abs(lon) === 180 ? 'antimeridian' : lon === 0 ? 'prime' : 'meridian';
+    features.push({
+      type: 'Feature',
+      properties: {
+        kind,
+        axis: 'lon',
+        value: lon,
+        label:
+          lon === 0
+            ? '0°'
+            : Math.abs(lon) === 180
+            ? '180° IDL'
+            : lon > 0
+            ? `${lon}°E`
+            : `${Math.abs(lon)}°W`,
+      },
+      geometry: {
+        type: 'LineString',
+        coordinates: coords,
+      },
+    });
+  }
+
+  // Parallels (-75 to 75)
+  for (let lat = -75; lat <= 75; lat += stepDeg) {
+    const coords: number[][] = [];
+    for (let lon = -180; lon <= 180; lon += 5) {
+      coords.push([lon, lat]);
+    }
+    const kind = lat === 0 ? 'equator' : 'parallel';
+    features.push({
+      type: 'Feature',
+      properties: {
+        kind,
+        axis: 'lat',
+        value: lat,
+        label: lat === 0 ? '0° EQ' : lat > 0 ? `${lat}°N` : `${Math.abs(lat)}°S`,
+      },
+      geometry: {
+        type: 'LineString',
+        coordinates: coords,
+      },
+    });
+  }
+
+  return { type: 'FeatureCollection', features };
+}
+
+export const GLOBAL_GRATICULE_GEOJSON: SimpleGeoJSONCollection = buildGlobalGraticuleGeoJSON(15);
+
 export const OFFLINE_DARK_AVIATION_STYLE: any = {
   version: 8,
   name: 'AVIATOR Offline Dark Avionics Basemap',

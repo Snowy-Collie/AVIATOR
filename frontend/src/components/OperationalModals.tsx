@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CloudRainWind,
   Upload,
@@ -13,6 +13,10 @@ import {
   ParsedNotam,
   TurnaroundAnalysis,
 } from '../types/aviation';
+import {
+  analyzeCustomNotamTextOffline,
+  parseSimBriefPdfFileOffline,
+} from '../utils/simbriefPdfParser';
 
 interface OperationalModalsProps {
   activeModal: 'NONE' | 'WEATHER_TURNAROUND' | 'SANDBOX_UPLOAD';
@@ -38,6 +42,11 @@ export const OperationalModals: React.FC<OperationalModalsProps> = ({
   );
   const [extraInboundDelayMin, setExtraInboundDelayMin] = useState<number>(0);
 
+  useEffect(() => {
+    setSchedTurnaroundMin(turnaroundAnalysis.scheduled_turnaround_minutes || 55);
+    setExtraInboundDelayMin(0);
+  }, [turnaroundAnalysis.tail_registration, turnaroundAnalysis.scheduled_turnaround_minutes]);
+
   const [customRawText, setCustomRawText] = useState<string>(
     'B2478/26\n20-21 24 26-28 1400/2330\nRWY 06L/24R CLSD DUE TO MAINT\n\nJ1827/26\nREDL FOR RWY 16L/34R PARTLY U/S\nLIGHTING SYSTEM CAT-2,3 FOR RWY 34R DOWNGRADED TO CAT-1'
   );
@@ -46,6 +55,7 @@ export const OperationalModals: React.FC<OperationalModalsProps> = ({
   const [sandboxResults, setSandboxResults] = useState<ParsedNotam[]>([]);
   const [isAnalyzingText, setIsAnalyzingText] = useState<boolean>(false);
   const [pdfUploadStatus, setPdfUploadStatus] = useState<string>('');
+  const [pdfUploadError, setPdfUploadError] = useState<string>('');
 
   if (activeModal === 'NONE') return null;
 
@@ -65,7 +75,7 @@ export const OperationalModals: React.FC<OperationalModalsProps> = ({
           raw_notam_text: customRawText,
           location_icao: customLocationIcao,
           reference_time_utc: customRefTime,
-          tail_registration: 'N321SB',
+          tail_registration: turnaroundAnalysis.tail_registration || 'N321SB',
           scheduled_turnaround_minutes: schedTurnaroundMin,
         }),
       });
@@ -73,40 +83,50 @@ export const OperationalModals: React.FC<OperationalModalsProps> = ({
         const data = await resp.json();
         setSandboxResults(data.parsed_notams || []);
         onInjectCustomNotams(data.parsed_notams || []);
+        return;
       }
-    } catch (err) {
-      console.error('Sandbox analyze error:', err);
+    } catch {
+      // Fallback to built-in offline parser
     } finally {
       setIsAnalyzingText(false);
     }
+
+    const offlineParsed = analyzeCustomNotamTextOffline(
+      customRawText,
+      customLocationIcao,
+      customRefTime
+    );
+    setSandboxResults(offlineParsed);
+    onInjectCustomNotams(offlineParsed);
   };
 
   const handlePdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setPdfUploadStatus(`Parsing ${file.name} via PyMuPDF 4D Engine...`);
-    const formData = new FormData();
-    formData.append('file', file);
+    setPdfUploadError('');
+    setPdfUploadStatus(`Parsing ${file.name} via Offline 4D SimBrief PDF Engine...`);
     try {
-      const resp = await fetch('/api/analyze/pdf', {
-        method: 'POST',
-        body: formData,
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        onUploadPdfSuccess(data);
-        setPdfUploadStatus(
-          `Parsed ${data.upload_info?.parsed_pages || 102} pages (${
-            data.filtering_statistics?.total_raw_notams
-          } NOTAMs ➔ ${data.filtering_statistics?.kept_relevant_notams} relevant kept, ${
-            data.filtering_statistics?.noise_reduction_percentage
-          }% noise removed).`
-        );
-      } else {
-        setPdfUploadStatus('Upload failed: Ensure file is a valid SimBrief LIDO OFP PDF.');
-      }
-    } catch {
-      setPdfUploadStatus('Backend offline — using pre-bundled NH 990 Golden Benchmark dataset.');
+      const parsed = await parseSimBriefPdfFileOffline(file);
+      onUploadPdfSuccess(parsed);
+      const dep = parsed.flight_metadata?.departure?.icao || 'ORIG';
+      const dst = parsed.flight_metadata?.destination?.icao || 'DEST';
+      setPdfUploadStatus(
+        `Loaded ${parsed.flight_metadata?.flight_number_iata || ''} (${dep} ➔ ${dst}) — ${
+          parsed.upload_info?.parsed_pages || 0
+        } pages, ${parsed.trajectory_4d.length} waypoints, ${
+          parsed.filtering_statistics.total_raw_notams
+        } NOTAMs ➔ ${parsed.filtering_statistics.kept_relevant_notams} relevant (${
+          parsed.filtering_statistics.noise_reduction_percentage
+        }% noise reduced).`
+      );
+    } catch (err: any) {
+      console.error('PDF parse error:', err);
+      setPdfUploadStatus('');
+      setPdfUploadError(
+        err?.message || 'Failed to parse PDF. Please upload a SimBrief LIDO OFP briefing PDF.'
+      );
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -120,7 +140,7 @@ export const OperationalModals: React.FC<OperationalModalsProps> = ({
               <>
                 <CloudRainWind className="w-5 h-5 text-[#FF9F0A]" />
                 <h2 className="text-sm font-semibold tracking-tight text-white">
-                  Compound Weather × NOTAM Risk & Tail N321SB Turnaround Simulator
+                  Compound Weather × NOTAM Risk &amp; Tail {turnaroundAnalysis.tail_registration} Turnaround Simulator
                 </h2>
               </>
             ) : (
@@ -375,8 +395,14 @@ export const OperationalModals: React.FC<OperationalModalsProps> = ({
                   </label>
                   {pdfUploadStatus && (
                     <span className="text-xs text-[#30D158] flex items-center gap-1.5">
-                      <CheckCircle2 className="w-4 h-4" />
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
                       <span>{pdfUploadStatus}</span>
+                    </span>
+                  )}
+                  {pdfUploadError && (
+                    <span className="text-xs text-[#FF453A] flex items-center gap-1.5">
+                      <ShieldAlert className="w-4 h-4 shrink-0" />
+                      <span>{pdfUploadError}</span>
                     </span>
                   )}
                 </div>

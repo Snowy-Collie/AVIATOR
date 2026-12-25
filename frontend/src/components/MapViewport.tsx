@@ -1,15 +1,15 @@
 import React, { Component, ErrorInfo, ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
-import { MapboxOverlay } from '@deck.gl/mapbox';
-import { PolygonLayer, PathLayer, ScatterplotLayer, LineLayer, TextLayer } from '@deck.gl/layers';
 import {
   Globe,
+  Map as MapIcon,
   PlaneTakeoff,
   PlaneLanding,
   Layers,
   Compass,
   CloudLightning,
   RefreshCw,
+  Grid3X3,
 } from 'lucide-react';
 import {
   BenchmarkNH990Response,
@@ -18,9 +18,15 @@ import {
 } from '../types/aviation';
 import {
   AVIATION_GRATICULE_GEOJSON,
+  GLOBAL_GRATICULE_GEOJSON,
   JAPAN_LAND_GEOJSON,
   OFFLINE_DARK_AVIATION_STYLE,
 } from '../data/offlineJapanBasemap';
+import {
+  buildAntimeridianSafePath,
+  buildUnifiedCorridorPolygons,
+  computeSphericalRouteView,
+} from '../utils/simbriefPdfParser';
 
 interface MapViewportProps {
   benchmarkData: BenchmarkNH990Response;
@@ -34,7 +40,6 @@ interface MapViewportProps {
 }
 
 const DARK_BASEMAP_STYLE = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
-const ALT_EXAGGERATION_REGIONAL = 3.2;
 
 function detectWebGLSupport(): boolean {
   try {
@@ -47,6 +52,28 @@ function detectWebGLSupport(): boolean {
   } catch {
     return false;
   }
+}
+
+function normalizeLon(lon: number): number {
+  let x = ((lon + 180) % 360 + 360) % 360 - 180;
+  if (x === -180 && lon > 0) x = 180;
+  return x;
+}
+
+function formatDms(deg: number, isLat: boolean): string {
+  const hemi = isLat ? (deg >= 0 ? 'N' : 'S') : deg >= 0 ? 'E' : 'W';
+  const abs = Math.abs(deg);
+  const d = Math.floor(abs);
+  const m = Math.floor((abs - d) * 60);
+  return `${String(d).padStart(isLat ? 2 : 3, '0')}°${String(m).padStart(2, '0')}'${hemi}`;
+}
+
+function formatShortDeg(deg: number, isLat: boolean): string {
+  const hemi = isLat ? (deg >= 0 ? 'N' : 'S') : deg >= 0 ? 'E' : 'W';
+  const abs = Math.abs(deg);
+  if (!isLat && Math.abs(abs - 180) < 0.8) return '180°';
+  if (abs < 0.3) return '0°';
+  return abs >= 10 ? `${Math.round(abs)}°${hemi}` : `${abs.toFixed(1)}°${hemi}`;
 }
 
 interface ErrorBoundaryState {
@@ -102,10 +129,13 @@ interface HoverInfoState {
   badge?: string;
 }
 
+interface RulerTick {
+  posPct: number;
+  label: string;
+}
+
 /**
- * Built-in Interactive 2D Mercator SVG Avionics Chart Fallback.
- * Activates automatically if WebGL is unavailable or encounters a GPU/driver context failure in Electron,
- * ensuring the EFB map can never turn white or blank.
+ * Built-in Interactive 2D Mercator SVG Avionics Chart Fallback (activates only if host WebGL is unavailable).
  */
 const Fallback2DAvionicsChart: React.FC<{
   benchmarkData: BenchmarkNH990Response;
@@ -121,7 +151,6 @@ const Fallback2DAvionicsChart: React.FC<{
   onRetryWebGL: () => void;
 }> = ({
   benchmarkData,
-  showFilteredNoise,
   showWeatherHazards,
   showCorridorBuffer,
   selectedNotam,
@@ -141,9 +170,7 @@ const Fallback2DAvionicsChart: React.FC<{
     if (!el) return;
     const updateSize = () => {
       const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        setSize({ width: rect.width, height: rect.height });
-      }
+      if (rect.width > 0 && rect.height > 0) setSize({ width: rect.width, height: rect.height });
     };
     updateSize();
     const ro = new ResizeObserver(updateSize);
@@ -157,11 +184,11 @@ const Fallback2DAvionicsChart: React.FC<{
     return Math.log(Math.tan(Math.PI / 4 + rad / 2));
   };
 
-  const centerX = ((viewState.longitude + 180) / 360) * 512 * Math.pow(2, viewState.zoom);
-  const centerY = (0.5 - mercatorY(viewState.latitude) / (2 * Math.PI)) * 512 * Math.pow(2, viewState.zoom);
+  const worldSize = 512 * Math.pow(2, viewState.zoom);
+  const centerX = ((viewState.longitude + 180) / 360) * worldSize;
+  const centerY = (0.5 - mercatorY(viewState.latitude) / (2 * Math.PI)) * worldSize;
 
   const project = (lon: number, lat: number): [number, number] => {
-    const worldSize = 512 * Math.pow(2, viewState.zoom);
     const wx = ((lon + 180) / 360) * worldSize;
     const wy = (0.5 - mercatorY(lat) / (2 * Math.PI)) * worldSize;
     return [wx - centerX + size.width / 2, wy - centerY + size.height / 2];
@@ -178,322 +205,145 @@ const Fallback2DAvionicsChart: React.FC<{
       .join(' ');
   };
 
-  const handleMouseDown = (e: React.MouseEvent) => {
-    dragRef.current = {
-      startX: e.clientX,
-      startY: e.clientY,
-      startLon: viewState.longitude,
-      startLat: viewState.latitude,
-    };
-  };
-
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (!dragRef.current) return;
-    const dx = e.clientX - dragRef.current.startX;
-    const dy = e.clientY - dragRef.current.startY;
-    const degPerPxLon = 360 / (512 * Math.pow(2, viewState.zoom));
-    const cosLat = Math.max(0.2, Math.cos((dragRef.current.startLat * Math.PI) / 180));
-    onChangeViewState({
-      ...viewState,
-      longitude: dragRef.current.startLon - dx * degPerPxLon,
-      latitude: Math.max(-80, Math.min(80, dragRef.current.startLat + dy * degPerPxLon * cosLat)),
-      transitionDuration: 0,
-    });
-  };
-
-  const handleMouseUp = () => {
-    dragRef.current = null;
-  };
-
-  const handleWheel = (e: React.WheelEvent) => {
-    const delta = e.deltaY > 0 ? -0.45 : 0.45;
-    const nextZoom = Math.max(3, Math.min(16, viewState.zoom + delta));
-    onChangeViewState({
-      ...viewState,
-      zoom: nextZoom,
-      transitionDuration: 0,
-    });
-  };
-
   const wps = Array.isArray(benchmarkData.trajectory_4d) ? benchmarkData.trajectory_4d : [];
+  const pathSegments = useMemo(() => buildAntimeridianSafePath(wps, 140), [wps]);
+  const corridorPolys = useMemo(() => buildUnifiedCorridorPolygons(wps, 20), [wps]);
   const rawWxFeatures = benchmarkData.weather_analysis?.hazards_geojson?.features || [];
-  const corridorFeatures = benchmarkData.corridor_geojson_3d?.features || [];
-  const activeNotams = useMemo(() => {
-    const base = Array.isArray(benchmarkData.kept_notams) ? [...benchmarkData.kept_notams] : [];
-    if (selectedNotam && !base.some((n) => n.notam_id === selectedNotam.notam_id)) {
-      base.push(selectedNotam);
-    }
-    return base;
-  }, [benchmarkData.kept_notams, selectedNotam]);
-
-  const runwayPolys = useMemo(() => {
-    const items: any[] = [];
-    const airportsGis = benchmarkData.airport_runways_gis || {};
-    Object.values(airportsGis).forEach((ap: any) => {
-      Object.values(ap?.runways || {}).forEach((rwy: any) => {
-        if (!Array.isArray(rwy?.geojson_polygon?.coordinates?.[0])) return;
-        let status: 'CLOSED' | 'DOWNGRADED' | 'PLANNED_ACTIVE' | 'NORMAL' = 'NORMAL';
-        if (ap.icao === 'RJBB' && rwy.runway_pair_id === '06L/24R') status = 'CLOSED';
-        else if (ap.icao === 'RJBB' && rwy.runway_pair_id === '06R/24L') status = 'PLANNED_ACTIVE';
-        else if (ap.icao === 'RJTT' && rwy.runway_pair_id === '16L/34R') status = 'DOWNGRADED';
-        else if (ap.icao === 'RJSN' && rwy.runway_pair_id === '10/28') status = 'DOWNGRADED';
-        items.push({ ...rwy, airport_icao: ap.icao, status });
-      });
-    });
-    return items;
-  }, [benchmarkData.airport_runways_gis]);
+  const activeNotams = Array.isArray(benchmarkData.kept_notams) ? benchmarkData.kept_notams : [];
 
   return (
     <div
       ref={containerRef}
-      onMouseDown={handleMouseDown}
-      onMouseMove={handleMouseMove}
-      onMouseUp={handleMouseUp}
-      onMouseLeave={handleMouseUp}
-      onWheel={handleWheel}
+      onMouseDown={(e) => {
+        dragRef.current = {
+          startX: e.clientX,
+          startY: e.clientY,
+          startLon: viewState.longitude,
+          startLat: viewState.latitude,
+        };
+      }}
+      onMouseMove={(e) => {
+        if (!dragRef.current) return;
+        const dx = e.clientX - dragRef.current.startX;
+        const dy = e.clientY - dragRef.current.startY;
+        const degPerPx = 360 / worldSize;
+        const cosLat = Math.max(0.2, Math.cos((dragRef.current.startLat * Math.PI) / 180));
+        onChangeViewState({
+          ...viewState,
+          longitude: normalizeLon(dragRef.current.startLon - dx * degPerPx),
+          latitude: Math.max(-80, Math.min(80, dragRef.current.startLat + dy * degPerPx * cosLat)),
+          transitionDuration: 0,
+        });
+      }}
+      onMouseUp={() => {
+        dragRef.current = null;
+      }}
+      onMouseLeave={() => {
+        dragRef.current = null;
+      }}
+      onWheel={(e) => {
+        const delta = e.deltaY > 0 ? -0.45 : 0.45;
+        onChangeViewState({
+          ...viewState,
+          zoom: Math.max(1.2, Math.min(16, viewState.zoom + delta)),
+          transitionDuration: 0,
+        });
+      }}
       className="relative w-full h-full min-h-[400px] bg-[#09090b] cursor-grab active:cursor-grabbing overflow-hidden"
     >
       <svg width={size.width} height={size.height} className="block w-full h-full">
         <rect width={size.width} height={size.height} fill="#09090b" />
-
-        {/* 2-Degree Aviation Graticule */}
-        {AVIATION_GRATICULE_GEOJSON.features.map((f, idx) => {
-          const pts = ringToSvgPoints(f.geometry.coordinates);
-          return (
-            <polyline
-              key={`grat-${idx}`}
-              points={pts}
-              fill="none"
-              stroke="rgba(100, 210, 255, 0.08)"
-              strokeWidth={1}
-            />
-          );
-        })}
-
-        {/* Japan & East Asia Offline Landmasses */}
+        {AVIATION_GRATICULE_GEOJSON.features.map((f, idx) => (
+          <polyline
+            key={`g-${idx}`}
+            points={ringToSvgPoints(f.geometry.coordinates)}
+            fill="none"
+            stroke="rgba(100,210,255,0.08)"
+            strokeWidth={1}
+          />
+        ))}
         {JAPAN_LAND_GEOJSON.features.map((f, idx) => (
           <polygon
-            key={`land-${idx}`}
+            key={`l-${idx}`}
             points={ringToSvgPoints(f.geometry.coordinates[0])}
             fill="#161922"
             stroke="#2e374d"
-            strokeWidth={1.2}
+            strokeWidth={1.1}
           />
         ))}
-
-        {/* Weather SIGMET Hazards */}
         {showWeatherHazards &&
-          rawWxFeatures.map((f: any, idx: number) => {
-            if (f?.geometry?.type === 'Polygon' && Array.isArray(f?.geometry?.coordinates?.[0])) {
-              const isTc = f.properties?.hazard_type?.includes('TROPICAL_CYCLONE');
-              return (
-                <polygon
-                  key={`wx-poly-${idx}`}
-                  points={ringToSvgPoints(f.geometry.coordinates[0])}
-                  fill={isTc ? 'rgba(255,69,58,0.16)' : 'rgba(255,159,10,0.22)'}
-                  stroke={isTc ? 'rgba(255,69,58,0.8)' : 'rgba(255,159,10,0.85)'}
-                  strokeWidth={1.6}
-                  onMouseMove={(e) =>
-                    onHover({
-                      x: e.clientX,
-                      y: e.clientY,
-                      title: f.properties?.name || 'Weather SIGMET',
-                      subtitle: f.properties?.raw_text || '',
-                      badge: f.properties?.hazard_type,
-                    })
-                  }
-                  onMouseLeave={() => onHover(null)}
-                />
-              );
-            }
-            if (f?.geometry?.type === 'LineString' && Array.isArray(f?.geometry?.coordinates)) {
-              return (
-                <polyline
-                  key={`wx-line-${idx}`}
-                  points={ringToSvgPoints(f.geometry.coordinates)}
-                  fill="none"
-                  stroke="rgba(255,69,58,0.85)"
-                  strokeWidth={2.5}
-                  strokeDasharray="6 4"
-                />
-              );
-            }
-            return null;
-          })}
-
-        {/* Filtered Noise NOTAMs (when toggled) */}
-        {showFilteredNoise &&
-          Array.isArray(benchmarkData.filtered_notams) &&
-          benchmarkData.filtered_notams.map((n) => {
-            const ring = n?.geometry_3d?.geojson?.coordinates?.[0];
-            if (n?.geometry_3d?.geojson?.type !== 'Polygon' || !Array.isArray(ring)) return null;
-            return (
+          rawWxFeatures.map((f: any, idx: number) =>
+            f?.geometry?.type === 'Polygon' && Array.isArray(f?.geometry?.coordinates?.[0]) ? (
               <polygon
-                key={`noise-${n.notam_id}`}
-                points={ringToSvgPoints(ring)}
-                fill="rgba(161,161,170,0.16)"
-                stroke="rgba(191,90,242,0.55)"
-                strokeWidth={1}
-                className="cursor-pointer"
-                onClick={() => onSelectNotam(n)}
+                key={`wx-${idx}`}
+                points={ringToSvgPoints(f.geometry.coordinates[0])}
+                fill="rgba(255,159,10,0.20)"
+                stroke="rgba(255,159,10,0.8)"
+                strokeWidth={1.4}
               />
-            );
-          })}
-
-        {/* ±20 NM Safety Corridor Buffer */}
+            ) : null
+          )}
         {showCorridorBuffer &&
-          corridorFeatures.map((f: any, idx: number) => {
-            const ring = f?.geometry?.coordinates?.[0];
-            if (!Array.isArray(ring)) return null;
-            return (
-              <polygon
-                key={`corr-${idx}`}
-                points={ringToSvgPoints(ring)}
-                fill="rgba(10,132,255,0.10)"
-                stroke="rgba(100,210,255,0.38)"
-                strokeWidth={1}
-              />
-            );
-          })}
-
-        {/* Active Relevant NOTAM Threat Polygons */}
-        {activeNotams.map((n) => {
-          const ring = n?.geometry_3d?.geojson?.coordinates?.[0];
-          if (n?.geometry_3d?.geojson?.type !== 'Polygon' || !Array.isArray(ring)) return null;
-          const isSel = selectedNotam?.notam_id === n.notam_id;
-          const lvl = n.filter_result?.threat_level;
-          const fill =
-            lvl === 'CRITICAL'
-              ? isSel
-                ? 'rgba(255,69,58,0.68)'
-                : 'rgba(255,69,58,0.36)'
-              : lvl === 'WARNING'
-              ? isSel
-                ? 'rgba(255,159,10,0.65)'
-                : 'rgba(255,159,10,0.34)'
-              : 'rgba(10,132,255,0.32)';
-          const stroke = isSel
-            ? '#ffffff'
-            : lvl === 'CRITICAL'
-            ? '#ff786e'
-            : lvl === 'WARNING'
-            ? '#ffd60a'
-            : '#64d2ff';
-          return (
+          corridorPolys.map((ring, idx) => (
             <polygon
-              key={`notam-${n.notam_id}`}
+              key={`corr-${idx}`}
               points={ringToSvgPoints(ring)}
-              fill={fill}
-              stroke={stroke}
-              strokeWidth={isSel ? 2.5 : 1.5}
+              fill="rgba(10,132,255,0.10)"
+              stroke="rgba(100,210,255,0.45)"
+              strokeWidth={1.2}
+            />
+          ))}
+        {activeNotams
+          .filter(
+            (n) =>
+              n.geometry_3d?.type !== 'AIRPORT_FACILITY' &&
+              Array.isArray(n.geometry_3d?.geojson?.coordinates?.[0]) &&
+              (n.filter_result.threat_level === 'CRITICAL' ||
+                n.filter_result.threat_level === 'WARNING' ||
+                selectedNotam?.notam_id === n.notam_id)
+          )
+          .map((n) => (
+            <polygon
+              key={`n-${n.notam_id}`}
+              points={ringToSvgPoints(n.geometry_3d.geojson!.coordinates[0])}
+              fill={n.filter_result.threat_level === 'CRITICAL' ? 'rgba(255,69,58,0.4)' : 'rgba(255,159,10,0.35)'}
+              stroke={selectedNotam?.notam_id === n.notam_id ? '#ffffff' : '#ff9f0a'}
+              strokeWidth={1.5}
               className="cursor-pointer"
               onClick={() => onSelectNotam(n)}
               onMouseMove={(e) =>
                 onHover({
                   x: e.clientX,
                   y: e.clientY,
-                  title: `${n.notam_id} [${n.location_icao}] — ${lvl}`,
+                  title: `${n.notam_id} [${n.location_icao}]`,
                   subtitle: n.plain_english_translation,
                   badge: n.category,
                 })
               }
               onMouseLeave={() => onHover(null)}
             />
-          );
-        })}
-
-        {/* High-Detail Airport Runways */}
-        {runwayPolys.map((rwy, idx) => (
-          <polygon
-            key={`rwy-${idx}`}
-            points={ringToSvgPoints(rwy.geojson_polygon.coordinates[0])}
-            fill={
-              rwy.status === 'CLOSED'
-                ? '#ff453a'
-                : rwy.status === 'DOWNGRADED'
-                ? '#ff9f0a'
-                : rwy.status === 'PLANNED_ACTIVE'
-                ? '#30d158'
-                : '#71717a'
-            }
-            stroke="#ffffff"
-            strokeWidth={1.2}
-          />
-        ))}
-
-        {/* Flight Route Trajectory Line */}
-        {wps.length > 1 && (
+          ))}
+        {pathSegments.map((seg, idx) => (
           <polyline
-            points={wps.map((w) => project(w.lon, w.lat).map((v) => v.toFixed(1)).join(',')).join(' ')}
+            key={`seg-${idx}`}
+            points={ringToSvgPoints(seg)}
             fill="none"
             stroke="#64D2FF"
-            strokeWidth={3}
+            strokeWidth={2.8}
             strokeLinecap="round"
             strokeLinejoin="round"
           />
-        )}
-
-        {/* Waypoint Nodes & Labels */}
-        {wps.map((w) => {
-          const [x, y] = project(w.lon, w.lat);
-          const isMajor = ['RJBB', 'UPMIN', 'DOPDA', 'KEC', 'TOC', 'MENUR', 'TOD', 'AKSEL', 'WALLY', 'RJTT'].includes(
-            w.ident
-          );
-          const fill =
-            w.ident === 'RJBB' || w.ident === 'RJTT'
-              ? '#30D158'
-              : w.ident === 'TOC' || w.ident === 'TOD'
-              ? '#FF9F0A'
-              : '#0A84FF';
-          return (
-            <g key={`wp-${w.sequence}-${w.ident}`}>
-              <circle
-                cx={x}
-                cy={y}
-                r={isMajor ? 5 : 3.5}
-                fill={fill}
-                stroke="#09090b"
-                strokeWidth={1.5}
-                onMouseMove={(e) =>
-                  onHover({
-                    x: e.clientX,
-                    y: e.clientY,
-                    title: `${w.sequence}. ${w.ident} (${w.airway_or_procedure})`,
-                    subtitle: `Alt: ${w.altitude_ft.toLocaleString()} ft (FL${w.flight_level}) | ETO: ${w.eto_utc.slice(
-                      11,
-                      16
-                    )}Z`,
-                    badge: w.phase,
-                  })
-                }
-                onMouseLeave={() => onHover(null)}
-              />
-              {isMajor && (
-                <text
-                  x={x + 7}
-                  y={y - 6}
-                  fill="#f4f4f5"
-                  fontSize="10.5"
-                  fontFamily='"SF Mono", "JetBrains Mono", monospace'
-                  fontWeight={600}
-                >
-                  {w.ident === 'TOC' || w.ident === 'TOD' ? `${w.ident} (FL${w.flight_level})` : w.ident}
-                </text>
-              )}
-            </g>
-          );
-        })}
+        ))}
       </svg>
 
-      {/* Subtle 2D Fallback Mode Indicator & Retry Button */}
       <div className="absolute bottom-4 left-4 apple-pill-hud rounded-full px-3 py-1.5 text-[11px] flex items-center gap-2.5 z-10">
         <span className="w-2 h-2 rounded-full bg-[#FF9F0A]" />
         <span className="text-zinc-300" title={reason}>
-          2D Avionics Chart (WebGL Fallback)
+          2D Avionics Fallback
         </span>
         <button
           onClick={onRetryWebGL}
-          className="apple-press inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#0A84FF]/25 hover:bg-[#0A84FF]/40 text-[#64D2FF] text-[10px] font-semibold"
+          className="apple-press inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#0A84FF]/25 text-[#64D2FF] text-[10px] font-semibold"
         >
           <RefreshCw className="w-2.5 h-2.5" />
           <span>Retry 3D</span>
@@ -515,17 +365,597 @@ const MapViewportInner: React.FC<MapViewportProps> = ({
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
-  const deckOverlayRef = useRef<MapboxOverlay | null>(null);
 
+  const [isGlobe, setIsGlobe] = useState<boolean>(true);
   const [showWeatherHazards, setShowWeatherHazards] = useState<boolean>(true);
   const [showCorridorBuffer, setShowCorridorBuffer] = useState<boolean>(true);
+  const [showGraticuleAndRuler, setShowGraticuleAndRuler] = useState<boolean>(true);
   const [basemapMode, setBasemapMode] = useState<'OFFLINE_CHART' | 'CARTO_DARK'>('OFFLINE_CHART');
   const [webglFallbackReason, setWebglFallbackReason] = useState<string | null>(() =>
     detectWebGLSupport() ? null : 'WebGL context not supported by host GPU driver'
   );
   const [retryNonce, setRetryNonce] = useState<number>(0);
   const [hoverInfo, setHoverInfo] = useState<HoverInfoState | null>(null);
+  const [cursorCoord, setCursorCoord] = useState<{ lat: number; lon: number } | null>(null);
+  const [lonTicks, setLonTicks] = useState<RulerTick[]>([]);
+  const [latTicks, setLatTicks] = useState<RulerTick[]>([]);
 
+  // Latest state refs for MapLibre event handlers & style.load re-hydration
+  const isGlobeRef = useRef(isGlobe);
+  isGlobeRef.current = isGlobe;
+  const styleReadyRef = useRef<boolean>(false);
+  const syncLayersRef = useRef<(map: maplibregl.Map) => void>(() => {});
+  const notamLookupRef = useRef<Map<string, ParsedNotam>>(new Map());
+  const onSelectNotamRef = useRef(onSelectNotam);
+  onSelectNotamRef.current = onSelectNotam;
+
+  // Build all GeoJSON FeatureCollections cleanly whenever data or toggles change
+  const aviationGeoJson = useMemo(() => {
+    const wps = Array.isArray(benchmarkData.trajectory_4d) ? benchmarkData.trajectory_4d : [];
+    const lookup = new Map<string, ParsedNotam>();
+    for (const n of benchmarkData.kept_notams || []) lookup.set(n.notam_id, n);
+    for (const n of benchmarkData.filtered_notams || []) lookup.set(n.notam_id, n);
+    if (selectedNotam) lookup.set(selectedNotam.notam_id, selectedNotam);
+    notamLookupRef.current = lookup;
+
+    // 1. Antimeridian-safe great-circle route MultiLineString
+    const routeLines = buildAntimeridianSafePath(wps, 110);
+    const routeGeoJson: any = {
+      type: 'FeatureCollection',
+      features:
+        routeLines.length > 0
+          ? [
+              {
+                type: 'Feature',
+                properties: {
+                  flight: benchmarkData.flight_metadata?.flight_number_iata || 'ROUTE',
+                },
+                geometry: {
+                  type: 'MultiLineString',
+                  coordinates: routeLines,
+                },
+              },
+            ]
+          : [],
+    };
+
+    // 2. Antimeridian-safe Unified Seamless ±20 NM Safety Corridor Polygons
+    const corridorRings = showCorridorBuffer ? buildUnifiedCorridorPolygons(wps, 20) : [];
+    const corridorGeoJson: any = {
+      type: 'FeatureCollection',
+      features: corridorRings.map((ring, idx) => ({
+        type: 'Feature',
+        properties: { idx },
+        geometry: { type: 'Polygon', coordinates: [ring] },
+      })),
+    };
+
+    // 3. Weather SIGMET Polygons & Lines
+    const rawWx = showWeatherHazards
+      ? benchmarkData.weather_analysis?.hazards_geojson?.features || []
+      : [];
+    const weatherPolyGeoJson: any = {
+      type: 'FeatureCollection',
+      features: rawWx
+        .filter((f: any) => f?.geometry?.type === 'Polygon' && Array.isArray(f?.geometry?.coordinates?.[0]))
+        .map((f: any) => ({
+          type: 'Feature',
+          properties: {
+            name: f.properties?.name || 'Weather SIGMET',
+            raw_text: f.properties?.raw_text || '',
+            hazard_type: f.properties?.hazard_type || 'SIGMET',
+            is_tc: String(f.properties?.hazard_type || '').includes('TROPICAL_CYCLONE') ? 1 : 0,
+            height_m: Math.min((f.properties?.upper_ft_amsl || 25000) * 0.3048, 12000),
+          },
+          geometry: f.geometry,
+        })),
+    };
+    const weatherLineGeoJson: any = {
+      type: 'FeatureCollection',
+      features: rawWx.filter((f: any) => f?.geometry?.type === 'LineString'),
+    };
+
+    // 4. Active Relevant Spatial NOTAMs (CRITICAL/WARNING or currently selected — zero airport stack clutter!)
+    const activeCandidates = Array.isArray(benchmarkData.kept_notams) ? [...benchmarkData.kept_notams] : [];
+    if (selectedNotam && !activeCandidates.some((n) => n.notam_id === selectedNotam.notam_id)) {
+      activeCandidates.push(selectedNotam);
+    }
+    const activeNotamFeatures = activeCandidates
+      .filter(
+        (n) =>
+          n?.geometry_3d?.type !== 'AIRPORT_FACILITY' &&
+          n?.geometry_3d?.geojson?.type === 'Polygon' &&
+          Array.isArray(n?.geometry_3d?.geojson?.coordinates?.[0]) &&
+          (n.filter_result?.threat_level === 'CRITICAL' ||
+            n.filter_result?.threat_level === 'WARNING' ||
+            selectedNotam?.notam_id === n.notam_id)
+      )
+      .map((n) => {
+        const lvl = n.filter_result?.threat_level || 'INFO';
+        const isSel = selectedNotam?.notam_id === n.notam_id;
+        return {
+          type: 'Feature',
+          properties: {
+            notam_id: n.notam_id,
+            location_icao: n.location_icao,
+            threat_level: lvl,
+            category: n.category,
+            translation: n.plain_english_translation,
+            selected: isSel ? 1 : 0,
+            height_m: Math.min(Math.max(n.geometry_3d?.upper_ft_amsl || 1800, 600), 38000) * 0.3048 * 1.6,
+          },
+          geometry: n.geometry_3d.geojson,
+        };
+      });
+    const activeNotamsGeoJson: any = { type: 'FeatureCollection', features: activeNotamFeatures };
+
+    // 5. Filtered Noise NOTAMs (only when All/Noise toggle enabled)
+    const noiseNotamsGeoJson: any = {
+      type: 'FeatureCollection',
+      features: showFilteredNoise
+        ? (benchmarkData.filtered_notams || [])
+            .filter(
+              (n) =>
+                n?.geometry_3d?.type !== 'AIRPORT_FACILITY' &&
+                n?.geometry_3d?.geojson?.type === 'Polygon' &&
+                Array.isArray(n?.geometry_3d?.geojson?.coordinates?.[0])
+            )
+            .map((n) => ({
+              type: 'Feature',
+              properties: {
+                notam_id: n.notam_id,
+                location_icao: n.location_icao,
+                reason: n.filter_result?.filter_reason || 'FILTERED',
+                summary: n.filter_result?.filter_decision_summary || '',
+              },
+              geometry: n.geometry_3d.geojson,
+            }))
+        : [],
+    };
+
+    // 6. High-Detail Airport Runways GIS Layer
+    const runwayFeatures: any[] = [];
+    const airportsGis = benchmarkData.airport_runways_gis || {};
+    Object.values(airportsGis).forEach((ap: any) => {
+      Object.values(ap?.runways || {}).forEach((rwy: any) => {
+        if (!Array.isArray(rwy?.geojson_polygon?.coordinates?.[0])) return;
+        let status = 'NORMAL';
+        let label = `${ap.icao} RWY ${rwy.runway_pair_id}`;
+        if (ap.icao === 'RJBB' && rwy.runway_pair_id === '06L/24R') {
+          status = 'CLOSED';
+          label = 'RJBB RWY 06L/24R [CLSD - B2478/26]';
+        } else if (ap.icao === 'RJBB' && rwy.runway_pair_id === '06R/24L') {
+          status = 'PLANNED_ACTIVE';
+          label = 'RJBB RWY 24L [PLANNED DEP - OPEN]';
+        } else if (ap.icao === 'RJTT' && rwy.runway_pair_id === '16L/34R') {
+          status = 'DOWNGRADED';
+          label = 'RJTT RWY 34R [CAT-1 DOWNGRADE]';
+        } else if (ap.icao === 'RJSN' && rwy.runway_pair_id === '10/28') {
+          status = 'DOWNGRADED';
+          label = 'RJSN RWY 10/28 [ALTERNATE]';
+        }
+        runwayFeatures.push({
+          type: 'Feature',
+          properties: {
+            label,
+            status,
+            length_ft: rwy.length_ft || 0,
+            width_m: rwy.width_m || 45,
+            height_m: status === 'CLOSED' ? 35 : 18,
+          },
+          geometry: rwy.geojson_polygon,
+        });
+      });
+    });
+    const runwaysGeoJson: any = { type: 'FeatureCollection', features: runwayFeatures };
+
+    // 7. Waypoints (with clean non-colliding label selection)
+    const routeTotalDist =
+      benchmarkData.flight_metadata?.total_distance_nm || wps[0]?.remaining_distance_nm || 389;
+    const minLabelGapNm = Math.max(45, routeTotalDist * 0.13);
+    let lastLabeledDist = -9999;
+
+    const waypointFeatures = wps.map((w, idx) => {
+      const cumDist = routeTotalDist - (w.remaining_distance_nm || 0);
+      const isEndpoint = idx === 0 || idx === wps.length - 1;
+      const isTocTod = w.ident === 'TOC' || w.ident === 'TOD';
+      let showLabel = false;
+      if (isEndpoint) {
+        showLabel = true;
+        lastLabeledDist = cumDist;
+      } else if (
+        (isTocTod &&
+          Math.abs(cumDist - lastLabeledDist) >= minLabelGapNm * 0.45 &&
+          Math.abs(routeTotalDist - cumDist) >= minLabelGapNm * 0.45) ||
+        (Math.abs(cumDist - lastLabeledDist) >= minLabelGapNm &&
+          Math.abs(routeTotalDist - cumDist) >= minLabelGapNm * 0.75)
+      ) {
+        showLabel = true;
+        lastLabeledDist = cumDist;
+      }
+      const role = isEndpoint ? 'AIRPORT' : isTocTod ? 'TOCTOD' : 'ENROUTE';
+      return {
+        type: 'Feature',
+        properties: {
+          sequence: w.sequence,
+          ident: w.ident,
+          label: showLabel
+            ? isTocTod
+              ? `${w.ident} (FL${w.flight_level})`
+              : w.ident
+            : '',
+          role,
+          airway: w.airway_or_procedure,
+          alt_ft: w.altitude_ft,
+          fl: w.flight_level,
+          eto: w.eto_utc.slice(11, 16),
+          gs: w.ground_speed_kt,
+          phase: w.phase,
+        },
+        geometry: {
+          type: 'Point',
+          coordinates: [w.lon, w.lat],
+        },
+      };
+    });
+    const waypointsGeoJson: any = { type: 'FeatureCollection', features: waypointFeatures };
+
+    return {
+      routeGeoJson,
+      corridorGeoJson,
+      weatherPolyGeoJson,
+      weatherLineGeoJson,
+      activeNotamsGeoJson,
+      noiseNotamsGeoJson,
+      runwaysGeoJson,
+      waypointsGeoJson,
+    };
+  }, [benchmarkData, showFilteredNoise, showWeatherHazards, showCorridorBuffer, selectedNotam]);
+
+  // Function to upsert all native MapLibre GL v5 sources & layers (draped perfectly on both 3D Globe & Flat Mercator!)
+  syncLayersRef.current = (map: maplibregl.Map) => {
+    if (!map || !styleReadyRef.current) return;
+
+    const upsertSource = (id: string, data: any) => {
+      try {
+        const existing = map.getSource(id) as maplibregl.GeoJSONSource | undefined;
+        if (existing) {
+          existing.setData(data);
+        } else {
+          map.addSource(id, { type: 'geojson', data });
+        }
+      } catch (err) {
+        console.error(`[AVIATOR] Failed to upsert source ${id}:`, err);
+      }
+    };
+
+    const ensureLayer = (spec: any) => {
+      try {
+        if (!map.getLayer(spec.id)) {
+          map.addLayer(spec);
+        }
+      } catch (err) {
+        console.error(`[AVIATOR] Failed to add layer ${spec.id}:`, err);
+      }
+    };
+
+    const setVis = (id: string, visible: boolean) => {
+      if (map.getLayer(id)) {
+        map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
+      }
+    };
+
+    // 1. Global Lat/Lon Graticule Lines (every 15°, highlighting Equator & 180° International Date Line)
+    upsertSource('av-graticule', GLOBAL_GRATICULE_GEOJSON);
+    ensureLayer({
+      id: 'av-graticule-lines',
+      type: 'line',
+      source: 'av-graticule',
+      paint: {
+        'line-color': [
+          'match',
+          ['get', 'kind'],
+          'equator',
+          'rgba(100, 210, 255, 0.28)',
+          'antimeridian',
+          'rgba(255, 159, 10, 0.36)',
+          'prime',
+          'rgba(255, 255, 255, 0.16)',
+          'rgba(255, 255, 255, 0.08)',
+        ],
+        'line-width': [
+          'match',
+          ['get', 'kind'],
+          'equator',
+          1.3,
+          'antimeridian',
+          1.5,
+          0.8,
+        ],
+        'line-dasharray': [2, 2],
+      },
+    });
+    setVis('av-graticule-lines', showGraticuleAndRuler);
+
+    // 2. Unified Seamless ±20 NM Corridor Ribbon
+    upsertSource('av-corridor', aviationGeoJson.corridorGeoJson);
+    ensureLayer({
+      id: 'av-corridor-fill',
+      type: 'fill',
+      source: 'av-corridor',
+      paint: {
+        'fill-color': '#0A84FF',
+        'fill-opacity': 0.11,
+      },
+    });
+    ensureLayer({
+      id: 'av-corridor-outline',
+      type: 'line',
+      source: 'av-corridor',
+      paint: {
+        'line-color': '#64D2FF',
+        'line-opacity': 0.45,
+        'line-width': 1.2,
+      },
+    });
+
+    // 3. Weather SIGMET Polygons & Track Lines
+    upsertSource('av-weather-poly', aviationGeoJson.weatherPolyGeoJson);
+    upsertSource('av-weather-line', aviationGeoJson.weatherLineGeoJson);
+    ensureLayer({
+      id: 'av-weather-fill',
+      type: 'fill',
+      source: 'av-weather-poly',
+      paint: {
+        'fill-color': ['case', ['==', ['get', 'is_tc'], 1], '#FF453A', '#FF9F0A'],
+        'fill-opacity': 0.18,
+      },
+    });
+    ensureLayer({
+      id: 'av-weather-outline',
+      type: 'line',
+      source: 'av-weather-poly',
+      paint: {
+        'line-color': ['case', ['==', ['get', 'is_tc'], 1], '#FF453A', '#FF9F0A'],
+        'line-opacity': 0.8,
+        'line-width': 1.6,
+      },
+    });
+    ensureLayer({
+      id: 'av-weather-track',
+      type: 'line',
+      source: 'av-weather-line',
+      paint: {
+        'line-color': '#FF453A',
+        'line-width': 2.5,
+        'line-dasharray': [3, 2],
+      },
+    });
+
+    // 4. Filtered Noise NOTAMs (when All toggle active)
+    upsertSource('av-notams-noise', aviationGeoJson.noiseNotamsGeoJson);
+    ensureLayer({
+      id: 'av-notams-noise-fill',
+      type: 'fill',
+      source: 'av-notams-noise',
+      paint: {
+        'fill-color': '#BF5AF2',
+        'fill-opacity': 0.16,
+      },
+    });
+    ensureLayer({
+      id: 'av-notams-noise-outline',
+      type: 'line',
+      source: 'av-notams-noise',
+      paint: {
+        'line-color': '#BF5AF2',
+        'line-opacity': 0.55,
+        'line-width': 1.1,
+      },
+    });
+
+    // 5. Active Spatial Threat NOTAMs (2D fill + 3D fill-extrusion when pitched)
+    upsertSource('av-notams-active', aviationGeoJson.activeNotamsGeoJson);
+    ensureLayer({
+      id: 'av-notams-active-fill',
+      type: 'fill',
+      source: 'av-notams-active',
+      paint: {
+        'fill-color': [
+          'match',
+          ['get', 'threat_level'],
+          'CRITICAL',
+          '#FF453A',
+          'WARNING',
+          '#FF9F0A',
+          'INFO',
+          '#0A84FF',
+          '#BF5AF2',
+        ],
+        'fill-opacity': ['case', ['==', ['get', 'selected'], 1], 0.55, 0.3],
+      },
+    });
+    ensureLayer({
+      id: 'av-notams-active-3d',
+      type: 'fill-extrusion',
+      source: 'av-notams-active',
+      paint: {
+        'fill-extrusion-color': [
+          'match',
+          ['get', 'threat_level'],
+          'CRITICAL',
+          '#FF453A',
+          'WARNING',
+          '#FF9F0A',
+          '#0A84FF',
+        ],
+        'fill-extrusion-height': is3DView ? ['get', 'height_m'] : 0,
+        'fill-extrusion-base': 0,
+        'fill-extrusion-opacity': 0.42,
+      },
+    });
+    ensureLayer({
+      id: 'av-notams-active-outline',
+      type: 'line',
+      source: 'av-notams-active',
+      paint: {
+        'line-color': [
+          'case',
+          ['==', ['get', 'selected'], 1],
+          '#FFFFFF',
+          [
+            'match',
+            ['get', 'threat_level'],
+            'CRITICAL',
+            '#FF6961',
+            'WARNING',
+            '#FFD60A',
+            '#64D2FF',
+          ],
+        ],
+        'line-width': ['case', ['==', ['get', 'selected'], 1], 3, 1.8],
+      },
+    });
+    setVis('av-notams-active-3d', is3DView && !isGlobe);
+
+    // 6. High-Detail Airport Runways
+    upsertSource('av-runways', aviationGeoJson.runwaysGeoJson);
+    ensureLayer({
+      id: 'av-runways-3d',
+      type: 'fill-extrusion',
+      source: 'av-runways',
+      paint: {
+        'fill-extrusion-color': [
+          'match',
+          ['get', 'status'],
+          'CLOSED',
+          '#FF453A',
+          'DOWNGRADED',
+          '#FF9F0A',
+          'PLANNED_ACTIVE',
+          '#30D158',
+          '#71717A',
+        ],
+        'fill-extrusion-height': ['get', 'height_m'],
+        'fill-extrusion-base': 0,
+        'fill-extrusion-opacity': 0.92,
+      },
+    });
+
+    // 7. Antimeridian-Safe Great-Circle 4D Flight Route (Outer Glow + Crisp Core Line)
+    upsertSource('av-route', aviationGeoJson.routeGeoJson);
+    ensureLayer({
+      id: 'av-route-glow',
+      type: 'line',
+      source: 'av-route',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#0A84FF',
+        'line-width': 7,
+        'line-opacity': 0.28,
+        'line-blur': 3,
+      },
+    });
+    ensureLayer({
+      id: 'av-route-core',
+      type: 'line',
+      source: 'av-route',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#64D2FF',
+        'line-width': 2.8,
+        'line-opacity': 0.98,
+      },
+    });
+
+    // 8. Waypoint Nodes & Labels (Labels added automatically when style supports glyphs)
+    upsertSource('av-waypoints', aviationGeoJson.waypointsGeoJson);
+    ensureLayer({
+      id: 'av-waypoints-circle',
+      type: 'circle',
+      source: 'av-waypoints',
+      paint: {
+        'circle-radius': [
+          'match',
+          ['get', 'role'],
+          'AIRPORT',
+          6,
+          'TOCTOD',
+          5,
+          3.2,
+        ],
+        'circle-color': [
+          'match',
+          ['get', 'role'],
+          'AIRPORT',
+          '#30D158',
+          'TOCTOD',
+          '#FF9F0A',
+          '#0A84FF',
+        ],
+        'circle-stroke-color': '#09090b',
+        'circle-stroke-width': 1.5,
+      },
+    });
+
+    const hasGlyphs = Boolean(map.getStyle()?.glyphs);
+    if (hasGlyphs) {
+      ensureLayer({
+        id: 'av-waypoints-label',
+        type: 'symbol',
+        source: 'av-waypoints',
+        filter: ['!=', ['get', 'label'], ''],
+        layout: {
+          'text-field': ['get', 'label'],
+          'text-font': ['Open Sans Bold', 'Noto Sans Regular'],
+          'text-size': 11,
+          'text-offset': [0, -1.25],
+          'text-anchor': 'bottom',
+          'text-allow-overlap': false,
+        },
+        paint: {
+          'text-color': '#f4f4f5',
+          'text-halo-color': '#09090b',
+          'text-halo-width': 1.8,
+        },
+      });
+    }
+  };
+
+  // Update dynamic screen-edge Lat/Lon coordinate ruler ticks via map.unproject()
+  const updateRulerTicks = (map: maplibregl.Map) => {
+    try {
+      const container = map.getContainer();
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (w < 120 || h < 120) return;
+
+      const nextLonTicks: RulerTick[] = [];
+      for (const pct of [14, 28, 42, 56, 70, 84]) {
+        const px = (w * pct) / 100;
+        const ll = map.unproject([px, h * 0.5]);
+        if (ll && Number.isFinite(ll.lng) && Number.isFinite(ll.lat) && Math.abs(ll.lat) <= 85) {
+          nextLonTicks.push({ posPct: pct, label: formatShortDeg(normalizeLon(ll.lng), false) });
+        }
+      }
+
+      const nextLatTicks: RulerTick[] = [];
+      for (const pct of [18, 34, 50, 66, 82]) {
+        const py = (h * pct) / 100;
+        const ll = map.unproject([w * 0.5, py]);
+        if (ll && Number.isFinite(ll.lat) && Math.abs(ll.lat) <= 85) {
+          nextLatTicks.push({ posPct: pct, label: formatShortDeg(ll.lat, true) });
+        }
+      }
+
+      setLonTicks(nextLonTicks);
+      setLatTicks(nextLatTicks);
+    } catch {
+      // ignore unproject edge cases off-globe
+    }
+  };
+
+  // Initialize MapLibre GL v5 instance once
   useEffect(() => {
     if (webglFallbackReason || !mapContainerRef.current || mapRef.current) return;
 
@@ -535,7 +965,6 @@ const MapViewportInner: React.FC<MapViewportProps> = ({
     const abortController = new AbortController();
 
     let map: maplibregl.Map | null = null;
-    let overlay: MapboxOverlay | null = null;
     let resizeObserver: ResizeObserver | null = null;
     let canvasEl: HTMLCanvasElement | null = null;
 
@@ -547,8 +976,6 @@ const MapViewportInner: React.FC<MapViewportProps> = ({
     };
 
     try {
-      // 1. Always initialize immediately with our 100%-offline dark aviation basemap so the map renders
-      //    in <50ms with zero external network dependencies and can never stall on a white/blank screen.
       map = new maplibregl.Map({
         container: mapContainerRef.current,
         style: OFFLINE_DARK_AVIATION_STYLE,
@@ -565,7 +992,116 @@ const MapViewportInner: React.FC<MapViewportProps> = ({
       canvasEl = map.getCanvas();
       canvasEl?.addEventListener('webglcontextlost', handleContextLost, false);
 
-      // Revert seamlessly to embedded offline chart if remote CartoDB tiles fail after upgrade
+      map.on('style.load', () => {
+        if (isDisposed || !map) return;
+        styleReadyRef.current = true;
+        try {
+          map.setProjection({ type: isGlobeRef.current ? 'globe' : 'mercator' });
+        } catch {
+          // ignore if projection unsupported
+        }
+        try {
+          (map as any).setSky?.({
+            'sky-color': '#09090b',
+            'horizon-color': '#111827',
+            'fog-color': '#09090b',
+            'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 0.55, 5, 0.2, 7, 0],
+          });
+        } catch {
+          // ignore
+        }
+        syncLayersRef.current(map);
+        updateRulerTicks(map);
+      });
+
+      map.on('move', () => {
+        if (!isDisposed && map) updateRulerTicks(map);
+      });
+
+      map.on('mousemove', (e) => {
+        if (isDisposed || !map) return;
+        if (e.lngLat && Number.isFinite(e.lngLat.lat) && Number.isFinite(e.lngLat.lng)) {
+          setCursorCoord({ lat: e.lngLat.lat, lon: normalizeLon(e.lngLat.lng) });
+        }
+
+        const interactiveLayers = [
+          'av-waypoints-circle',
+          'av-notams-active-fill',
+          'av-notams-active-3d',
+          'av-runways-3d',
+          'av-weather-fill',
+          'av-notams-noise-fill',
+        ].filter((id) => Boolean(map?.getLayer(id)));
+
+        if (interactiveLayers.length === 0) return;
+        const hits = map.queryRenderedFeatures(e.point, { layers: interactiveLayers });
+        if (!hits.length) {
+          map.getCanvas().style.cursor = '';
+          setHoverInfo(null);
+          return;
+        }
+
+        const f = hits[0];
+        const p: any = f.properties || {};
+        map.getCanvas().style.cursor = 'pointer';
+        const pt = { x: e.originalEvent.clientX, y: e.originalEvent.clientY };
+
+        if (f.layer.id === 'av-waypoints-circle') {
+          setHoverInfo({
+            ...pt,
+            title: `${p.sequence}. ${p.ident} (${p.airway})`,
+            subtitle: `Alt: ${Number(p.alt_ft || 0).toLocaleString()} ft (FL${p.fl}) | ETO: ${p.eto}Z | GS: ${p.gs} kt`,
+            badge: p.phase,
+          });
+        } else if (f.layer.id.startsWith('av-notams-active')) {
+          setHoverInfo({
+            ...pt,
+            title: `${p.notam_id} [${p.location_icao}] — ${p.threat_level}`,
+            subtitle: p.translation || '',
+            badge: p.category,
+          });
+        } else if (f.layer.id === 'av-runways-3d') {
+          setHoverInfo({
+            ...pt,
+            title: p.label || 'Airport Runway',
+            subtitle: `Length: ${Number(p.length_ft || 0).toLocaleString()} ft | Width: ${p.width_m} m`,
+            badge: p.status,
+          });
+        } else if (f.layer.id === 'av-weather-fill') {
+          setHoverInfo({
+            ...pt,
+            title: p.name || 'Weather SIGMET',
+            subtitle: p.raw_text || '',
+            badge: p.hazard_type,
+          });
+        } else if (f.layer.id === 'av-notams-noise-fill') {
+          setHoverInfo({
+            ...pt,
+            title: `${p.notam_id} (${p.location_icao}) — FILTERED`,
+            subtitle: p.summary || '',
+            badge: p.reason,
+          });
+        }
+      });
+
+      map.on('mouseout', () => {
+        setHoverInfo(null);
+      });
+
+      map.on('click', (e) => {
+        if (isDisposed || !map) return;
+        const clickLayers = ['av-notams-active-fill', 'av-notams-active-3d', 'av-notams-noise-fill'].filter((id) =>
+          Boolean(map?.getLayer(id))
+        );
+        if (!clickLayers.length) return;
+        const hits = map.queryRenderedFeatures(e.point, { layers: clickLayers });
+        const nid = hits[0]?.properties?.notam_id;
+        if (nid) {
+          const found = notamLookupRef.current.get(String(nid));
+          if (found) onSelectNotamRef.current(found);
+        }
+      });
+
       map.on('error', (e: any) => {
         if (isDisposed || !map) return;
         const msg = String(e?.error?.message || e?.message || '');
@@ -575,8 +1111,9 @@ const MapViewportInner: React.FC<MapViewportProps> = ({
         }
         if (usingRemoteStyle) {
           remoteErrorCount += 1;
-          if (remoteErrorCount >= 2) {
+          if (remoteErrorCount >= 3) {
             usingRemoteStyle = false;
+            styleReadyRef.current = false;
             setBasemapMode('OFFLINE_CHART');
             try {
               map.setStyle(OFFLINE_DARK_AVIATION_STYLE);
@@ -587,29 +1124,14 @@ const MapViewportInner: React.FC<MapViewportProps> = ({
         }
       });
 
-      // 2. Attach Deck.gl overlay explicitly pinned to WebGL (avoids unstable WebGPU probing in Electron 33)
-      overlay = new MapboxOverlay({
-        interleaved: false,
-        layers: [],
-        deviceProps: { type: 'webgl' },
-        onError: (err: Error) => {
-          console.error('Deck.gl overlay error:', err);
-          if (!isDisposed && err?.message?.toLowerCase().includes('webgl')) {
-            setWebglFallbackReason(err.message);
-          }
-        },
-      } as any);
-
-      map.addControl(overlay as unknown as maplibregl.IControl);
       map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
-
+      map.addControl(new maplibregl.ScaleControl({ maxWidth: 110, unit: 'nautical' }), 'bottom-left');
       mapRef.current = map;
-      deckOverlayRef.current = overlay;
 
-      // 3. Continuously keep MapLibre canvas sized to container (fixes 0x0 Electron mount/resize blank canvas)
       resizeObserver = new ResizeObserver(() => {
         try {
           map?.resize();
+          if (map) updateRulerTicks(map);
         } catch {
           // ignore
         }
@@ -619,13 +1141,13 @@ const MapViewportInner: React.FC<MapViewportProps> = ({
       const resizeTimer = setTimeout(() => {
         try {
           map?.resize();
+          if (map) updateRulerTicks(map);
         } catch {
           // ignore
         }
       }, 150);
 
-      // 4. Probe remote CartoDB Dark Matter style in background with a strict 6s timeout.
-      //    Only upgrade if fetched cleanly; otherwise stay on the crisp embedded offline Japan chart.
+      // Background probe for CartoDB Dark Matter style (6s timeout)
       const fetchTimeout = setTimeout(() => abortController.abort(), 6000);
       fetch(DARK_BASEMAP_STYLE, { signal: abortController.signal })
         .then((resp) => {
@@ -645,19 +1167,12 @@ const MapViewportInner: React.FC<MapViewportProps> = ({
           }
           usingRemoteStyle = true;
           remoteErrorCount = 0;
+          styleReadyRef.current = false;
           map.setStyle(DARK_BASEMAP_STYLE);
           setBasemapMode('CARTO_DARK');
-          map.once('styledata', () => {
-            try {
-              map?.resize();
-            } catch {
-              // ignore
-            }
-          });
         })
         .catch(() => {
           clearTimeout(fetchTimeout);
-          // Stay cleanly on OFFLINE_DARK_AVIATION_STYLE without any error or blank canvas
         });
 
       return () => {
@@ -673,10 +1188,9 @@ const MapViewportInner: React.FC<MapViewportProps> = ({
           // ignore
         }
         mapRef.current = null;
-        deckOverlayRef.current = null;
       };
     } catch (err: any) {
-      console.error('MapLibre / Deck.gl initialization failed, switching to 2D Avionics fallback:', err);
+      console.error('MapLibre initialization failed:', err);
       setWebglFallbackReason(err?.message || 'Failed to initialize WebGL 3D map');
       return () => {
         isDisposed = true;
@@ -685,15 +1199,37 @@ const MapViewportInner: React.FC<MapViewportProps> = ({
     }
   }, [webglFallbackReason, retryNonce]);
 
+  // Switch between 3D Globe & Flat Mercator instantaneously
   useEffect(() => {
-    if (!mapRef.current || webglFallbackReason) return;
+    const map = mapRef.current;
+    if (!map || webglFallbackReason || !styleReadyRef.current) return;
     try {
-      mapRef.current.flyTo({
+      map.setProjection({ type: isGlobe ? 'globe' : 'mercator' });
+      syncLayersRef.current(map);
+      updateRulerTicks(map);
+    } catch {
+      // ignore
+    }
+  }, [isGlobe, webglFallbackReason]);
+
+  // Re-sync GeoJSON layers whenever route / NOTAMs / toggles change
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || webglFallbackReason || !styleReadyRef.current) return;
+    syncLayersRef.current(map);
+  }, [aviationGeoJson, showGraticuleAndRuler, is3DView, isGlobe, webglFallbackReason]);
+
+  // Smooth camera transitions
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || webglFallbackReason) return;
+    try {
+      map.flyTo({
         center: [viewState.longitude, viewState.latitude],
         zoom: viewState.zoom,
         pitch: is3DView ? viewState.pitch : 0,
         bearing: is3DView ? viewState.bearing : 0,
-        duration: viewState.transitionDuration ?? 1100,
+        duration: viewState.transitionDuration ?? 1000,
         essential: true,
       });
     } catch {
@@ -701,411 +1237,51 @@ const MapViewportInner: React.FC<MapViewportProps> = ({
     }
   }, [viewState, is3DView, webglFallbackReason]);
 
-  useEffect(() => {
-    if (!deckOverlayRef.current || !benchmarkData || webglFallbackReason) return;
-
-    const layers: any[] = [];
-    const zScale = is3DView ? ALT_EXAGGERATION_REGIONAL : 0.01;
-
-    // 1. Weather Hazards Layer (Tropical Cyclone DUJUAN & Mt. Sakurajima Volcanic Ash)
-    const rawWxFeatures = benchmarkData.weather_analysis?.hazards_geojson?.features;
-    if (showWeatherHazards && Array.isArray(rawWxFeatures)) {
-      const wxPolys = rawWxFeatures.filter(
-        (f: any) => f?.geometry?.type === 'Polygon' && Array.isArray(f?.geometry?.coordinates?.[0])
-      );
-      const wxLines = rawWxFeatures.filter(
-        (f: any) => f?.geometry?.type === 'LineString' && Array.isArray(f?.geometry?.coordinates)
-      );
-
-      layers.push(
-        new PolygonLayer({
-          id: 'weather-hazard-polygons',
-          data: wxPolys,
-          pickable: true,
-          stroked: true,
-          filled: true,
-          extruded: is3DView,
-          wireframe: is3DView,
-          getPolygon: (d: any) => d.geometry.coordinates[0] || [],
-          getElevation: (d: any) => (d.properties?.upper_ft_amsl || 25000) * 0.3048 * (is3DView ? 1.5 : 0),
-          getFillColor: (d: any) =>
-            d.properties?.hazard_type?.includes('TROPICAL_CYCLONE')
-              ? [255, 69, 58, 36]
-              : [255, 159, 10, 50],
-          getLineColor: (d: any) =>
-            d.properties?.hazard_type?.includes('TROPICAL_CYCLONE')
-              ? [255, 69, 58, 190]
-              : [255, 159, 10, 210],
-          getLineWidth: 2,
-          lineWidthMinPixels: 1.8,
-          onHover: (info: any) => {
-            if (info.object) {
-              setHoverInfo({
-                x: info.x,
-                y: info.y,
-                title: info.object.properties?.name || 'Weather SIGMET',
-                subtitle: info.object.properties?.raw_text || '',
-                badge: info.object.properties?.hazard_type,
-              });
-            } else {
-              setHoverInfo(null);
-            }
-          },
-        }),
-        new PathLayer({
-          id: 'weather-tc-track',
-          data: wxLines,
-          getPath: (d: any) => d.geometry.coordinates || [],
-          getColor: [255, 69, 58, 220],
-          getWidth: 4,
-          widthMinPixels: 3,
-        })
-      );
-    }
-
-    // 2. 430 Filtered-Out Noise NOTAMs Layer
-    if (showFilteredNoise && Array.isArray(benchmarkData.filtered_notams)) {
-      const noisePolys = benchmarkData.filtered_notams.filter(
-        (n) =>
-          n?.geometry_3d?.geojson?.type === 'Polygon' &&
-          Array.isArray(n?.geometry_3d?.geojson?.coordinates?.[0])
-      );
-      layers.push(
-        new PolygonLayer({
-          id: 'filtered-noise-notams-layer',
-          data: noisePolys,
-          pickable: true,
-          stroked: true,
-          filled: true,
-          extruded: is3DView,
-          getPolygon: (d: ParsedNotam) => d.geometry_3d?.geojson?.coordinates?.[0] || [],
-          getElevation: (d: ParsedNotam) =>
-            Math.min(d.geometry_3d?.upper_ft_amsl || 3000, 25000) * 0.3048 * (is3DView ? 0.8 : 0),
-          getFillColor: [161, 161, 170, 42],
-          getLineColor: [191, 90, 242, 155],
-          getLineWidth: 1,
-          lineWidthMinPixels: 1.3,
-          onClick: (info: any) => {
-            if (info.object) onSelectNotam(info.object);
-          },
-          onHover: (info: any) => {
-            if (info.object) {
-              const n: ParsedNotam = info.object;
-              setHoverInfo({
-                x: info.x,
-                y: info.y,
-                title: `${n.notam_id} (${n.location_icao}) — FILTERED NOISE`,
-                subtitle: n.filter_result?.filter_decision_summary || '',
-                badge: n.filter_result?.filter_reason,
-              });
-            } else {
-              setHoverInfo(null);
-            }
-          },
-        })
-      );
-    }
-
-    // 3. 3D Flight Route Safety Corridor Buffer
-    const corridorFeatures = benchmarkData.corridor_geojson_3d?.features;
-    if (showCorridorBuffer && Array.isArray(corridorFeatures)) {
-      layers.push(
-        new PolygonLayer({
-          id: 'route-corridor-segments-3d',
-          data: corridorFeatures.filter((f: any) => Array.isArray(f?.geometry?.coordinates?.[0])),
-          pickable: false,
-          stroked: true,
-          filled: true,
-          extruded: false,
-          getPolygon: (d: any) => d.geometry.coordinates[0] || [],
-          getFillColor: [10, 132, 255, 22],
-          getLineColor: [100, 210, 255, 90],
-          getLineWidth: 1,
-          lineWidthMinPixels: 1,
-        })
-      );
-    }
-
-    // 4. Active Relevant NOTAMs (37 Kept Threats)
-    const activeVisualNotams = Array.isArray(benchmarkData.kept_notams)
-      ? [...benchmarkData.kept_notams]
-      : [];
-    if (
-      selectedNotam &&
-      !activeVisualNotams.some((n) => n.notam_id === selectedNotam.notam_id)
-    ) {
-      activeVisualNotams.push(selectedNotam);
-    }
-
-    const relevantPolys = activeVisualNotams.filter(
-      (n) =>
-        n?.geometry_3d?.geojson?.type === 'Polygon' &&
-        Array.isArray(n?.geometry_3d?.geojson?.coordinates?.[0])
-    );
-
-    layers.push(
-      new PolygonLayer({
-        id: 'active-threat-notams-layer',
-        data: relevantPolys,
-        pickable: true,
-        stroked: true,
-        filled: true,
-        extruded: is3DView,
-        wireframe: is3DView,
-        getPolygon: (d: ParsedNotam) => d.geometry_3d?.geojson?.coordinates?.[0] || [],
-        getElevation: (d: ParsedNotam) => {
-          const up = Math.min(d.geometry_3d?.upper_ft_amsl || 2000, 38000);
-          return Math.max(up, 600) * 0.3048 * zScale;
-        },
-        getFillColor: (d: ParsedNotam) => {
-          const isSel = selectedNotam?.notam_id === d.notam_id;
-          const alpha = isSel ? 185 : 105;
-          if (d.filter_result?.threat_level === 'CRITICAL') return [255, 69, 58, alpha];
-          if (d.filter_result?.threat_level === 'WARNING') return [255, 159, 10, alpha];
-          if (d.filter_result?.threat_level === 'INFO') return [10, 132, 255, alpha];
-          return [191, 90, 242, alpha];
-        },
-        getLineColor: (d: ParsedNotam) => {
-          if (selectedNotam?.notam_id === d.notam_id) return [255, 255, 255, 255];
-          if (d.filter_result?.threat_level === 'CRITICAL') return [255, 120, 110, 255];
-          if (d.filter_result?.threat_level === 'WARNING') return [255, 214, 10, 240];
-          return [100, 210, 255, 220];
-        },
-        getLineWidth: (d: ParsedNotam) => (selectedNotam?.notam_id === d.notam_id ? 4 : 2),
-        lineWidthMinPixels: 2,
-        onClick: (info: any) => {
-          if (info.object) onSelectNotam(info.object);
-        },
-        onHover: (info: any) => {
-          if (info.object) {
-            const n: ParsedNotam = info.object;
-            setHoverInfo({
-              x: info.x,
-              y: info.y,
-              title: `${n.notam_id} [${n.location_icao}] — ${n.filter_result?.threat_level}`,
-              subtitle: n.plain_english_translation,
-              badge: n.category,
-            });
-          } else {
-            setHoverInfo(null);
-          }
-        },
-      })
-    );
-
-    // 5. High-Detail Airport Runways GIS Layer (RJBB, RJTT, RJSN)
-    const runwayPolys: any[] = [];
-    const airportsGis = benchmarkData.airport_runways_gis || {};
-    Object.values(airportsGis).forEach((ap: any) => {
-      Object.values(ap?.runways || {}).forEach((rwy: any) => {
-        if (!Array.isArray(rwy?.geojson_polygon?.coordinates?.[0])) return;
-        let status: 'CLOSED' | 'DOWNGRADED' | 'PLANNED_ACTIVE' | 'NORMAL' = 'NORMAL';
-        let label = `${ap.icao} RWY ${rwy.runway_pair_id}`;
-
-        if (ap.icao === 'RJBB' && rwy.runway_pair_id === '06L/24R') {
-          status = 'CLOSED';
-          label = 'RJBB RWY 06L/24R [CLSD - B2478/26]';
-        } else if (ap.icao === 'RJBB' && rwy.runway_pair_id === '06R/24L') {
-          status = 'PLANNED_ACTIVE';
-          label = 'RJBB RWY 24L [PLANNED DEPARTURE - OPEN]';
-        } else if (ap.icao === 'RJTT' && rwy.runway_pair_id === '16L/34R') {
-          status = 'DOWNGRADED';
-          label = 'RJTT RWY 34R [PLANNED ARRIVAL - CAT-1 DOWNGRADE & RCLL U/S]';
-        } else if (ap.icao === 'RJSN' && rwy.runway_pair_id === '10/28') {
-          status = 'DOWNGRADED';
-          label = 'RJSN RWY 10/28 [ALTERNATE - RCLL/RTZL U/S]';
-        }
-
-        runwayPolys.push({
-          ...rwy,
-          airport_icao: ap.icao,
-          status,
-          label,
-        });
-      });
-    });
-
-    layers.push(
-      new PolygonLayer({
-        id: 'airport-runways-gis-layer',
-        data: runwayPolys,
-        pickable: true,
-        stroked: true,
-        filled: true,
-        extruded: is3DView,
-        getPolygon: (d: any) => d.geojson_polygon.coordinates[0] || [],
-        getElevation: (d: any) => (d.status === 'CLOSED' ? 35 : 18),
-        getFillColor: (d: any) => {
-          if (d.status === 'CLOSED') return [255, 69, 58, 235];
-          if (d.status === 'DOWNGRADED') return [255, 159, 10, 235];
-          if (d.status === 'PLANNED_ACTIVE') return [48, 209, 88, 235];
-          return [113, 113, 122, 180];
-        },
-        getLineColor: (d: any) => {
-          if (d.status === 'CLOSED') return [255, 200, 195, 255];
-          if (d.status === 'DOWNGRADED') return [255, 230, 150, 255];
-          if (d.status === 'PLANNED_ACTIVE') return [160, 245, 185, 255];
-          return [212, 212, 216, 200];
-        },
-        lineWidthMinPixels: 2,
-        onHover: (info: any) => {
-          if (info.object) {
-            setHoverInfo({
-              x: info.x,
-              y: info.y,
-              title: info.object.label,
-              subtitle: `Length: ${(info.object.length_ft || 0).toLocaleString()} ft | Width: ${info.object.width_m} m`,
-              badge: info.object.status,
-            });
-          } else {
-            setHoverInfo(null);
-          }
-        },
-      })
-    );
-
-    // 6. 3D Elevated Flight Route Trajectory & Waypoint Pillars (`NH 990`)
-    const wps = Array.isArray(benchmarkData.trajectory_4d) ? benchmarkData.trajectory_4d : [];
-    const pathCoords3D = wps.map((w) => [
-      w.lon,
-      w.lat,
-      is3DView ? w.altitude_ft * 0.3048 * zScale : 10,
-    ]);
-
-    layers.push(
-      new LineLayer({
-        id: 'waypoint-vertical-pillars',
-        data: is3DView ? wps : [],
-        getSourcePosition: (w: any) => [w.lon, w.lat, 0],
-        getTargetPosition: (w: any) => [w.lon, w.lat, w.altitude_ft * 0.3048 * zScale],
-        getColor: [100, 210, 255, 95],
-        getWidth: 1.5,
-      }),
-      new PathLayer({
-        id: 'nh990-3d-flight-path',
-        data: [{ path: pathCoords3D }],
-        getPath: (d: any) => d.path,
-        getColor: [100, 210, 255, 255],
-        getWidth: 5,
-        widthMinPixels: 3.5,
-        capRounded: true,
-        jointRounded: true,
-      }),
-      new ScatterplotLayer({
-        id: 'nh990-waypoint-nodes',
-        data: wps,
-        pickable: true,
-        getPosition: (w: any) => [
-          w.lon,
-          w.lat,
-          is3DView ? w.altitude_ft * 0.3048 * zScale : 15,
-        ],
-        getRadius: (w: any) =>
-          w.ident === 'RJBB' || w.ident === 'RJTT' || w.ident === 'TOC' || w.ident === 'TOD'
-            ? 3500
-            : 2200,
-        radiusMinPixels: 4,
-        radiusMaxPixels: 9,
-        getFillColor: (w: any) =>
-          w.ident === 'RJBB' || w.ident === 'RJTT'
-            ? [48, 209, 88, 255]
-            : w.ident === 'TOC' || w.ident === 'TOD'
-            ? [255, 159, 10, 255]
-            : [10, 132, 255, 255],
-        getLineColor: [9, 9, 11, 255],
-        lineWidthMinPixels: 1.5,
-        stroked: true,
-        onHover: (info: any) => {
-          if (info.object) {
-            const w = info.object;
-            setHoverInfo({
-              x: info.x,
-              y: info.y,
-              title: `${w.sequence}. ${w.ident} (${w.airway_or_procedure})`,
-              subtitle: `Alt: ${w.altitude_ft.toLocaleString()} ft (FL${w.flight_level}) | ETO: ${w.eto_utc.slice(11, 16)}Z | GS: ${w.ground_speed_kt} kt`,
-              badge: w.phase,
-            });
-          } else {
-            setHoverInfo(null);
-          }
-        },
-      }),
-      new TextLayer({
-        id: 'nh990-waypoint-labels',
-        data: wps.filter((w) =>
-          ['RJBB', 'UPMIN', 'DOPDA', 'KEC', 'TOC', 'MENUR', 'TOD', 'AKSEL', 'WALLY', 'RJTT'].includes(
-            w.ident
-          )
-        ),
-        getPosition: (w: any) => [
-          w.lon,
-          w.lat,
-          is3DView ? w.altitude_ft * 0.3048 * zScale + 1800 : 20,
-        ],
-        getText: (w: any) =>
-          w.ident === 'TOC' || w.ident === 'TOD' ? `${w.ident} (FL${w.flight_level})` : w.ident,
-        getSize: 11.5,
-        getColor: [244, 244, 245, 245],
-        getBackgroundColor: [24, 24, 27, 210],
-        background: true,
-        backgroundPadding: [5, 2],
-        fontFamily: '"SF Mono", "JetBrains Mono", monospace',
-        fontWeight: 600,
-      })
-    );
-
-    try {
-      deckOverlayRef.current.setProps({ layers });
-    } catch (err: any) {
-      console.error('Deck.gl setProps error:', err);
-    }
-  }, [
-    benchmarkData,
-    showFilteredNoise,
-    is3DView,
-    selectedNotam,
-    showWeatherHazards,
-    showCorridorBuffer,
-    webglFallbackReason,
-    retryNonce,
-  ]);
+  const depMeta = benchmarkData.flight_metadata?.departure;
+  const destMeta = benchmarkData.flight_metadata?.destination;
+  const depIcao = depMeta?.icao || 'RJBB';
+  const destIcao = destMeta?.icao || 'RJTT';
+  const depIata = depMeta?.iata || depIcao;
+  const destIata = destMeta?.iata || destIcao;
+  const depRwy = depMeta?.planned_runway || '24L';
+  const destRwy = destMeta?.planned_runway || '34R';
+  const trajWps = Array.isArray(benchmarkData.trajectory_4d) ? benchmarkData.trajectory_4d : [];
+  const firstWp = trajWps[0];
+  const lastWp = trajWps[trajWps.length - 1];
 
   const flyToFullRoute = () => {
+    const view = computeSphericalRouteView(trajWps, isGlobe);
     onChangeViewState({
-      longitude: 137.55,
-      latitude: 34.45,
-      zoom: 6.4,
+      ...view,
+      pitch: is3DView ? view.pitch : 0,
+      transitionDuration: 1100,
+    });
+  };
+
+  const flyToDeparture = () => {
+    onChangeViewState({
+      longitude: firstWp ? firstWp.lon : 135.236,
+      latitude: firstWp ? firstWp.lat : 34.435,
+      zoom: depIcao === 'RJBB' ? 12.6 : 11.2,
       pitch: is3DView ? 52 : 0,
-      bearing: -15,
-      transitionDuration: 1200,
+      bearing: depIcao === 'RJBB' ? 238 : 0,
+      transitionDuration: 1100,
     });
   };
 
-  const flyToRJBBDeparture = () => {
+  const flyToArrival = () => {
     onChangeViewState({
-      longitude: 135.236,
-      latitude: 34.435,
-      zoom: 12.8,
-      pitch: is3DView ? 58 : 0,
-      bearing: 238,
-      transitionDuration: 1200,
-    });
-  };
-
-  const flyToRJTTArrival = () => {
-    onChangeViewState({
-      longitude: 139.788,
-      latitude: 35.554,
-      zoom: 12.6,
-      pitch: is3DView ? 60 : 0,
-      bearing: -23,
-      transitionDuration: 1200,
+      longitude: lastWp ? lastWp.lon : 139.788,
+      latitude: lastWp ? lastWp.lat : 35.554,
+      zoom: destIcao === 'RJTT' ? 12.4 : 11.2,
+      pitch: is3DView ? 54 : 0,
+      bearing: destIcao === 'RJTT' ? -23 : 0,
+      transitionDuration: 1100,
     });
   };
 
   return (
     <div className="relative w-full h-full min-h-[400px] bg-[#09090b] overflow-hidden select-none">
-      {/* MapLibre + Deck.gl 3D WebGL Canvas OR Built-in 2D Avionics Chart Fallback */}
       {webglFallbackReason ? (
         <Fallback2DAvionicsChart
           benchmarkData={benchmarkData}
@@ -1130,93 +1306,173 @@ const MapViewportInner: React.FC<MapViewportProps> = ({
             className="w-full h-full min-h-[400px]"
             style={{ backgroundColor: '#09090b' }}
           />
-          {/* Subtle Basemap Mode Pill (Bottom Left) */}
-          <div className="absolute bottom-4 left-4 apple-pill-hud rounded-full px-3 py-1 text-[10.5px] flex items-center gap-1.5 pointer-events-none z-10 text-zinc-400">
+
+          {/* Top Aviation Longitude Coordinate Ruler */}
+          {showGraticuleAndRuler && lonTicks.length > 0 && (
+            <div className="absolute top-0 left-9 right-0 h-5 bg-zinc-950/75 backdrop-blur-md border-b border-white/[0.08] pointer-events-none z-10">
+              {lonTicks.map((t, i) => (
+                <div
+                  key={`lon-${i}`}
+                  className="absolute top-0 bottom-0 -translate-x-1/2 flex flex-col items-center justify-between"
+                  style={{ left: `${t.posPct}%` }}
+                >
+                  <span className="text-[9.5px] font-mono text-zinc-400 leading-none pt-0.5 tabular-nums">
+                    {t.label}
+                  </span>
+                  <span className="w-px h-1.5 bg-[#64D2FF]/50" />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Left Aviation Latitude Coordinate Ruler */}
+          {showGraticuleAndRuler && latTicks.length > 0 && (
+            <div className="absolute top-5 bottom-0 left-0 w-9 bg-zinc-950/75 backdrop-blur-md border-r border-white/[0.08] pointer-events-none z-10">
+              {latTicks.map((t, i) => (
+                <div
+                  key={`lat-${i}`}
+                  className="absolute left-0 right-0 -translate-y-1/2 flex items-center justify-end gap-0.5 pr-0.5"
+                  style={{ top: `${t.posPct}%` }}
+                >
+                  <span className="text-[9px] font-mono text-zinc-400 leading-none tabular-nums">
+                    {t.label}
+                  </span>
+                  <span className="h-px w-1.5 bg-[#64D2FF]/50" />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Bottom-Left Live Cursor DMS/Decimal Coordinate & Basemap Readout */}
+          <div className="absolute bottom-9 left-11 apple-pill-hud rounded-full px-3 py-1 text-[10.5px] font-mono flex items-center gap-2 pointer-events-none z-10 text-zinc-300 tabular-nums">
             <span
               className={`w-1.5 h-1.5 rounded-full ${
                 basemapMode === 'CARTO_DARK' ? 'bg-[#30D158]' : 'bg-[#64D2FF]'
               }`}
             />
-            <span>
-              {basemapMode === 'CARTO_DARK' ? 'CartoDB Dark Matter' : 'Offline Avionics Chart'}
-            </span>
+            {cursorCoord ? (
+              <span>
+                {formatDms(cursorCoord.lat, true)} {formatDms(cursorCoord.lon, false)}
+                <span className="text-zinc-500 ml-1.5">
+                  ({cursorCoord.lat.toFixed(2)}, {cursorCoord.lon.toFixed(2)})
+                </span>
+              </span>
+            ) : (
+              <span className="text-zinc-400">
+                {isGlobe ? '3D Globe' : 'Flat Mercator'} •{' '}
+                {basemapMode === 'CARTO_DARK' ? 'CartoDB Dark' : 'Offline Chart'}
+              </span>
+            )}
           </div>
         </>
       )}
 
-      {/* Top iPadOS Floating Frosted Glass Camera Pills (Pure Operational EFB Presets Only) */}
-      <div className="absolute top-3.5 left-3.5 right-3.5 flex flex-wrap items-center justify-between gap-2.5 pointer-events-none z-10">
+      {/* Top Floating Camera & Projection Toolbar (offset below top ruler) */}
+      <div
+        className={`absolute ${
+          showGraticuleAndRuler && !webglFallbackReason ? 'top-7 left-12' : 'top-3.5 left-3.5'
+        } right-3.5 flex flex-wrap items-center justify-between gap-2 pointer-events-none z-10`}
+      >
         {/* Left Camera Preset Pill Bar */}
         <div className="flex flex-wrap items-center gap-1 apple-pill-hud rounded-full p-1 pointer-events-auto">
           <button
             onClick={flyToFullRoute}
-            className={`apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium ${
+            className={`apple-press flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium ${
               viewState.zoom < 9
                 ? 'bg-white/15 text-white shadow-sm'
                 : 'text-zinc-300 hover:text-white hover:bg-white/[0.06]'
             }`}
           >
             <Globe className="w-3.5 h-3.5 text-[#64D2FF]" />
-            <span>Full Route (KIX ➔ HND)</span>
+            <span>
+              Full Route ({depIata} ➔ {destIata})
+            </span>
           </button>
 
           <button
-            onClick={flyToRJBBDeparture}
-            className={`apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium ${
-              viewState.zoom >= 9 && viewState.longitude < 137
+            onClick={flyToDeparture}
+            className={`apple-press flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium ${
+              viewState.zoom >= 9 &&
+              firstWp &&
+              Math.abs(viewState.longitude - firstWp.lon) < 1.5
                 ? 'bg-white/15 text-white shadow-sm'
                 : 'text-zinc-300 hover:text-white hover:bg-white/[0.06]'
             }`}
           >
             <PlaneTakeoff className="w-3.5 h-3.5 text-[#30D158]" />
-            <span>RJBB Dep (RWY 06L/24R CLSD)</span>
+            <span>
+              {depIcao} ({depIcao === 'RJBB' && destIcao === 'RJTT' ? 'RWY 06L CLSD' : `RWY ${depRwy}`})
+            </span>
           </button>
 
           <button
-            onClick={flyToRJTTArrival}
-            className={`apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium ${
-              viewState.zoom >= 9 && viewState.longitude >= 137
+            onClick={flyToArrival}
+            className={`apple-press flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium ${
+              viewState.zoom >= 9 &&
+              lastWp &&
+              Math.abs(viewState.longitude - lastWp.lon) < 1.5
                 ? 'bg-white/15 text-white shadow-sm'
                 : 'text-zinc-300 hover:text-white hover:bg-white/[0.06]'
             }`}
           >
             <PlaneLanding className="w-3.5 h-3.5 text-[#FF9F0A]" />
-            <span>RJTT Arr (RWY 34R CAT-1)</span>
+            <span>
+              {destIcao} ({depIcao === 'RJBB' && destIcao === 'RJTT' ? 'RWY 34R CAT-1' : `RWY ${destRwy}`})
+            </span>
           </button>
         </div>
 
-        {/* Right Layer & 2D/3D Pill Bar */}
+        {/* Right Projection, Tilt, Grid/Ruler & Layer Toggles */}
         <div className="flex items-center gap-1 apple-pill-hud rounded-full p-1 pointer-events-auto">
           <button
-            onClick={onToggle3DView}
-            className={`apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold tabular-nums ${
-              is3DView
+            onClick={() => setIsGlobe((v) => !v)}
+            className={`apple-press flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold ${
+              isGlobe
                 ? 'bg-[#0A84FF] text-white shadow-sm'
                 : 'bg-white/10 text-zinc-200 hover:bg-white/15'
             }`}
+            title="Switch between 3D Spherical Earth Globe and Flat Mercator Map"
           >
-            <Compass className="w-3.5 h-3.5" />
-            <span>{is3DView ? '3D Airspace (55°)' : '2D Chart (0°)'}</span>
+            {isGlobe ? <Globe className="w-3.5 h-3.5" /> : <MapIcon className="w-3.5 h-3.5" />}
+            <span>{isGlobe ? '3D Globe' : 'Flat Map'}</span>
+          </button>
+
+          <button
+            onClick={onToggle3DView}
+            className={`apple-press flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium ${
+              is3DView ? 'bg-white/15 text-white' : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+            title="Toggle 3D Camera Pitch"
+          >
+            <Compass className="w-3.5 h-3.5 text-[#64D2FF]" />
+            <span>{is3DView ? 'Pitch 3D' : 'Top 2D'}</span>
+          </button>
+
+          <button
+            onClick={() => setShowGraticuleAndRuler((v) => !v)}
+            className={`apple-press flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium ${
+              showGraticuleAndRuler ? 'bg-white/15 text-white' : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+            title="Toggle Lat/Lon Coordinate Grid & Edge Rulers"
+          >
+            <Grid3X3 className="w-3.5 h-3.5 text-[#64D2FF]" />
+            <span>Lat/Lon</span>
           </button>
 
           <button
             onClick={() => setShowCorridorBuffer((v) => !v)}
-            className={`apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium tabular-nums ${
-              showCorridorBuffer
-                ? 'bg-white/15 text-white'
-                : 'text-zinc-400 hover:text-zinc-200'
+            className={`apple-press flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium tabular-nums ${
+              showCorridorBuffer ? 'bg-white/15 text-white' : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
             <Layers className="w-3.5 h-3.5 text-[#64D2FF]" />
-            <span>±20 NM Tube</span>
+            <span>±20 NM</span>
           </button>
 
           <button
             onClick={() => setShowWeatherHazards((v) => !v)}
-            className={`apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium ${
-              showWeatherHazards
-                ? 'bg-white/15 text-[#FF9F0A]'
-                : 'text-zinc-400 hover:text-zinc-200'
+            className={`apple-press flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium ${
+              showWeatherHazards ? 'bg-white/15 text-[#FF9F0A]' : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
             <CloudLightning className="w-3.5 h-3.5" />
@@ -1225,28 +1481,26 @@ const MapViewportInner: React.FC<MapViewportProps> = ({
         </div>
       </div>
 
-      {/* Apple Minimalist Legend Pill (Bottom Right) */}
-      <div className="absolute bottom-4 right-12 apple-pill-hud rounded-full px-3.5 py-1.5 text-[11px] flex flex-wrap items-center gap-3.5 pointer-events-none z-10">
+      {/* Compact Legend Pill (Bottom Right) */}
+      <div className="absolute bottom-3.5 right-12 apple-pill-hud rounded-full px-3 py-1 text-[10.5px] flex flex-wrap items-center gap-3 pointer-events-none z-10">
         <div className="flex items-center gap-1.5">
           <span className="w-2 h-2 rounded-full bg-[#64D2FF] inline-block" />
-          <span className="text-zinc-300 font-medium">4D Trajectory</span>
+          <span className="text-zinc-300">Great-Circle Route</span>
         </div>
         <div className="flex items-center gap-1.5">
           <span className="w-2 h-2 rounded-full bg-[#FF453A] inline-block" />
-          <span className="text-zinc-300 font-medium">Critical / Closed RWY</span>
+          <span className="text-zinc-300">Critical</span>
         </div>
         <div className="flex items-center gap-1.5">
           <span className="w-2 h-2 rounded-full bg-[#FF9F0A] inline-block" />
-          <span className="text-zinc-300 font-medium">Warning / Downgrade</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-full bg-[#30D158] inline-block" />
-          <span className="text-zinc-300 font-medium">Planned Active RWY</span>
+          <span className="text-zinc-300">Warning / SIGMET</span>
         </div>
         {showFilteredNoise && (
           <div className="flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-[#BF5AF2] inline-block" />
-            <span className="text-[#BF5AF2] font-medium tabular-nums">Filtered Clutter (430)</span>
+            <span className="text-[#BF5AF2] tabular-nums">
+              Filtered ({benchmarkData.filtering_statistics?.filtered_noise_notams ?? 0})
+            </span>
           </div>
         )}
       </div>
