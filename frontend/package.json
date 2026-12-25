@@ -4,6 +4,11 @@
   "private": true,
   "version": "1.0.0",
   "description": "3D Flight Route & GIS-based Smart NOTAM Filtering and Analysis System",
+  "homepage": "https://github.com/Snowy-Collie/AVIATOR",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Snowy-Collie/AVIATOR.git"
+  },
   "author": "AVIATOR Capstone Team",
   "license": "MIT",
   "type": "module",
@@ -12,9 +17,9 @@
     "dev": "vite --port 5173",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "dist:win": "npm run build && electron-builder --win --x64",
-    "dist:mac": "npm run build && electron-builder --mac",
-    "dist:linux": "npm run build && electron-builder --linux deb AppImage"
+    "dist:win": "npm run build && electron-builder --win --x64 --publish never",
+    "dist:mac": "npm run build && electron-builder --mac --publish never",
+    "dist:linux": "npm run build && electron-builder --linux deb AppImage --publish never"
   },
   "build": {
     "appId": "org.aviator.capstone.efb",

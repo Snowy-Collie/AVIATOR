@@ -42,10 +42,14 @@ jobs:
             artifact_glob: 'frontend/release/*.exe'
           - os: macos-latest
             cmd: npm run dist:mac
-            artifact_glob: 'frontend/release/*.dmg'
+            artifact_glob: |
+              frontend/release/*.dmg
+              frontend/release/*.zip
           - os: ubuntu-latest
             cmd: npm run dist:linux
-            artifact_glob: 'frontend/release/*.deb'
+            artifact_glob: |
+              frontend/release/*.deb
+              frontend/release/*.AppImage
 
     runs-on: ${{ matrix.os }}
     steps:
